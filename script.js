@@ -1,4 +1,4 @@
-// script.js (v6.1 - High-Precision Sub-0.2 SW Signal Processing)
+// script.js (v6.2 - Full-Waveform Damped Sine Fit & Drift-Free Timeline)
 
 // --- Machine Geometrie & Fysica Constanten ---
 const MACHINE_AXIS_CM = 9.05;  // 90.5 mm buttcap tot rotatie-as
@@ -6,17 +6,17 @@ const MACHINE_AXIS_MM = 90.5;
 const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
 const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket op spanning te houden & los te laten
-const RECORD_DURATION_SEC = 4.5;      // 4.5 seconden opnamevenster (stopt eerder zodra 5 schone cycli binnen zijn)
+const RECORD_DURATION_SEC = 6.5;      // Max 6.5s opname (stopt automatisch zodra 5 schone cycli binnen zijn)
 const WAIT_DURATION_SEC = 2.5;        // Korte rusttijd na meting
 
-// --- v6.1 Gyroscoop Signaalverwerking Constanten ---
+// --- v6.2 Gyroscoop Signaalverwerking Constanten ---
 const PEAK_THRESHOLD = 0.25;          // Hysteresis drempelwaarde (rad/s) tegen stilstand-ruis
 const SETTLING_CROSSINGS_TO_SKIP = 2; // Sla de eerste 2 nuldoorgangen (1 volledige cyclus) over na loslaten
 const TARGET_CLEAN_CYCLES = 5;        // Meet 5 schone volledige cycli na de inslingercyclus
 const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 11 nuldoorgangen = 5 volledige periodes
-const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster rond nuldoorgang voor lokale OLS lineaire fit
-const POST_CROSSING_BUFFER_MS = 45.0; // Extra opnamebuffer na laatste nuldoorgang om +/- 30ms venster te vullen
-const ENABLE_DAMPING_CORRECTION = true; // Corrigeer gedempte periode T_d naar ongedempte eigenperiode T_0
+const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster voor initiële OLS nuldoorgangsschatting
+const POST_CROSSING_BUFFER_MS = 60.0; // Extra opnamebuffer na laatste nuldoorgang
+const ENABLE_DAMPING_CORRECTION = true; // Analytische omrekening van gedempte naar ongedempte periode T_0
 
 // Standaard gekalibreerde machinewaarden (1.8525 Nm/rad en 0.00042 kg·m²)
 const DEFAULT_KAPPA = 1.8525;
@@ -526,20 +526,15 @@ function applyLanguage(lang) {
     }
 }
 
-// --- Gyroscoop & Bewegingssensoren (v6.1 High-Precision Engine) ---
+// --- Gyroscoop & Bewegingssensoren (v6.2 Damped Sine Engine) ---
 let gyroscope = null;
 let sensorAvailable = false;
 
-// v6.1 Signaalverwerking Buffers & State
-let rawGyroSamples = [];       // Volledige buffer: [{ t, omega }, ...] met hardware timestamps (ms)
-let axisUnitVec = null;        // 2D eenheidsvector { uy, uz } voor 45-graden telefoonhoek
-let liveCompleteTimeMs = null; // Tijdstip waarop de 5 schone cycli compleet zijn
+// v6.2 Buffers & Diagnostics
+let rawGyroSamples = [];       // [{ tRaw, tPerf, x, y, z }, ...]
+let liveCompleteTimeMs = null; // performance.now() moment waarop 5 schone cycli binnen zijn
 let activeFinishCallback = null;
-
-// Hardware klok synchronisatie
-let prevRawHwTime = null;
-let prevPerfTime = null;
-let syncedTimeMs = 0;
+let lastFitDiagnostics = null; // { fitResidual, sampleRateHz, cyclesUsed, method }
 
 function resetGyroTracking() {
     risingCrossTimes = [];
@@ -552,76 +547,37 @@ function resetGyroTracking() {
     lastZeroCrossTime = null;
     lastCrossDirection = 0;
     lockedAxis = null;
-    axisUnitVec = null;
     liveCompleteTimeMs = null;
-    prevRawHwTime = null;
-    prevPerfTime = null;
-    syncedTimeMs = performance.now();
+    lastFitDiagnostics = null;
 }
 
-// Upgrade 1: Veilige Hardware Sensor Timestamp (vergelijkt hardware-delta met performance.now delta)
-function getHardwareTimestampMs(rawHwTime) {
-    const perfNow = performance.now();
-
-    if (typeof rawHwTime !== 'number' || isNaN(rawHwTime) || rawHwTime <= 0) {
-        return perfNow;
-    }
-
-    if (prevRawHwTime === null || prevPerfTime === null) {
-        prevRawHwTime = rawHwTime;
-        prevPerfTime = perfNow;
-        syncedTimeMs = perfNow;
-        return syncedTimeMs;
-    }
-
-    const dtPerf = perfNow - prevPerfTime;
-    const rawDtHw = rawHwTime - prevRawHwTime;
-    prevRawHwTime = rawHwTime;
-    prevPerfTime = perfNow;
-
-    let dtHwMs = dtPerf;
-    if (rawDtHw > 0 && dtPerf > 0) {
-        const ratio = rawDtHw / dtPerf;
-        if (ratio > 0.2 && ratio < 5.0) {
-            // Hardware klok is al in milliseconden
-            dtHwMs = rawDtHw;
-        } else if (ratio >= 200.0 && ratio <= 5000.0) {
-            // Hardware klok is in microseconden -> omrekenen naar ms
-            dtHwMs = rawDtHw * 0.001;
-        } else if (ratio >= 0.0002 && ratio <= 0.005) {
-            // Hardware klok is in seconden -> omrekenen naar ms
-            dtHwMs = rawDtHw * 1000.0;
-        } else if (rawDtHw >= 2.0 && rawDtHw <= 50.0) {
-            dtHwMs = rawDtHw;
-        }
-    }
-
-    syncedTimeMs += dtHwMs;
-    return syncedTimeMs;
-}
-
-function handleRawGyroAxes(y, z, hwTimestampMs) {
+function handleRawGyroAxes(x, y, z, rawHwTime) {
     if (!isMeasuring) return;
 
-    // Wacht tot de beweging boven de ruisdrempel (0.25 rad/s) komt en vergrendel de dominante as
+    const perfNow = performance.now();
+    // Sla altijd alle 3 de assen + beide tijdstempels op (geen stapsgewijze klok-integratie!)
+    rawGyroSamples.push({
+        tRaw: rawHwTime,
+        tPerf: perfNow,
+        x: x,
+        y: y,
+        z: z
+    });
+
+    // Live voortgangs- en cyclusbewaking (alleen voor UI en automatisch stoppen)
     if (!lockedAxis) {
-        if (Math.abs(y) > PEAK_THRESHOLD || Math.abs(z) > PEAK_THRESHOLD) {
-            lockedAxis = Math.abs(y) >= Math.abs(z) ? 'y' : 'z';
-            const mag = Math.hypot(y, z);
-            if (mag > PEAK_THRESHOLD) {
-                axisUnitVec = { uy: y / mag, uz: z / mag };
-            }
+        const ax = Math.abs(x), ay = Math.abs(y), az = Math.abs(z);
+        if (Math.max(ax, ay, az) > PEAK_THRESHOLD) {
+            if (ay >= ax && ay >= az) lockedAxis = 'y';
+            else if (az >= ax && az >= ay) lockedAxis = 'z';
+            else lockedAxis = 'x';
         } else {
             return;
         }
     }
 
-    // Gebruik 2D as-projectie (of dominante as) voor optimaal bereik bij 45° telefoonhouder
-    const omega = axisUnitVec
-        ? (y * axisUnitVec.uy + z * axisUnitVec.uz)
-        : (lockedAxis === 'y' ? y : z);
-
-    processGyroData(omega, hwTimestampMs);
+    const liveOmega = lockedAxis === 'y' ? y : (lockedAxis === 'z' ? z : x);
+    processLiveGyroProgress(liveOmega, perfNow);
 }
 
 async function startSensors() {
@@ -630,8 +586,12 @@ async function startSensors() {
             gyroscope = new Gyroscope({ frequency: 100 });
             gyroscope.addEventListener('reading', () => {
                 if (!isMeasuring) return;
-                const hwTime = getHardwareTimestampMs(gyroscope.timestamp);
-                handleRawGyroAxes(gyroscope.y || 0, gyroscope.z || 0, hwTime);
+                handleRawGyroAxes(
+                    gyroscope.x || 0,
+                    gyroscope.y || 0,
+                    gyroscope.z || 0,
+                    gyroscope.timestamp
+                );
             });
             await gyroscope.start();
             sensorAvailable = true;
@@ -646,10 +606,11 @@ async function startSensors() {
         window.addEventListener('devicemotion', (event) => {
             if (!isMeasuring || !event.rotationRate) return;
             const degToRad = Math.PI / 180;
-            const y = (event.rotationRate.beta || 0) * degToRad;
-            const z = (event.rotationRate.gamma || 0) * degToRad;
-            const hwTime = getHardwareTimestampMs(event.timeStamp);
-            handleRawGyroAxes(y, z, hwTime);
+            // DeviceMotion mapping: beta = X, gamma = Y, alpha = Z
+            const x = (event.rotationRate.beta || 0) * degToRad;
+            const y = (event.rotationRate.gamma || 0) * degToRad;
+            const z = (event.rotationRate.alpha || 0) * degToRad;
+            handleRawGyroAxes(x, y, z, event.timeStamp);
         });
         sensorAvailable = true;
         updateUIState('ready_to_measure');
@@ -661,35 +622,31 @@ async function startSensors() {
     updateUIState('error');
 }
 
-function processGyroData(omega, hwTimeMs) {
-    // Sla elk meetpunt op voor DC-bias correctie en multi-sample regressie
-    rawGyroSamples.push({ t: hwTimeMs, omega: omega });
-
+function processLiveGyroProgress(omega, perfNowMs) {
     if (omega > PEAK_THRESHOLD) {
         armedDirection = 1;
     } else if (omega < -PEAK_THRESHOLD) {
         armedDirection = -1;
     }
 
-    if (prevOmega !== null && prevSampleTime !== null && hwTimeMs > prevSampleTime) {
+    if (prevOmega !== null && prevSampleTime !== null && perfNowMs > prevSampleTime) {
         if (armedDirection === 1 && prevOmega > 0 && omega <= 0) {
             const fraction = prevOmega / (prevOmega - omega);
-            const exactCrossTime = prevSampleTime + fraction * (hwTimeMs - prevSampleTime);
+            const exactCrossTime = prevSampleTime + fraction * (perfNowMs - prevSampleTime);
             recordZeroCrossing(exactCrossTime, -1);
             armedDirection = 0;
         } else if (armedDirection === -1 && prevOmega < 0 && omega >= 0) {
             const fraction = Math.abs(prevOmega) / (Math.abs(prevOmega) + omega);
-            const exactCrossTime = prevSampleTime + fraction * (hwTimeMs - prevSampleTime);
+            const exactCrossTime = prevSampleTime + fraction * (perfNowMs - prevSampleTime);
             recordZeroCrossing(exactCrossTime, 1);
             armedDirection = 0;
         }
     }
 
     prevOmega = omega;
-    prevSampleTime = hwTimeMs;
+    prevSampleTime = perfNowMs;
 
-    // Rond meting direct af zodra 5 schone cycli + 45ms buffer compleet zijn
-    if (liveCompleteTimeMs !== null && (hwTimeMs - liveCompleteTimeMs) >= POST_CROSSING_BUFFER_MS) {
+    if (liveCompleteTimeMs !== null && (perfNowMs - liveCompleteTimeMs) >= POST_CROSSING_BUFFER_MS) {
         if (typeof activeFinishCallback === 'function') {
             const cb = activeFinishCallback;
             activeFinishCallback = null;
@@ -732,7 +689,108 @@ function recordZeroCrossing(crossTime, direction) {
     }
 }
 
-// Hulpfunctie: vind ruwe nuldoorgangen met hysteresis op een { t, omega } reeks
+// Fix 1: Driftvrije tijdlijn (verankerd op t0, automatische eenheidscheck, filtert dubbele timestamps)
+function buildCleanTimeline(rawBuf) {
+    if (!rawBuf || rawBuf.length < 15) return [];
+
+    const totalPerfMs = rawBuf[rawBuf.length - 1].tPerf - rawBuf[0].tPerf;
+    if (totalPerfMs <= 150) return [];
+
+    let hasValidHw = true;
+    let hwIncreasingCount = 0;
+    for (let i = 0; i < rawBuf.length; i++) {
+        const tr = rawBuf[i].tRaw;
+        if (typeof tr !== 'number' || isNaN(tr) || tr <= 0) {
+            hasValidHw = false;
+            break;
+        }
+        if (i > 0 && tr > rawBuf[i - 1].tRaw) hwIncreasingCount++;
+    }
+
+    let useHw = false;
+    let hwScale = 1.0;
+
+    if (hasValidHw && hwIncreasingCount >= rawBuf.length * 0.7) {
+        const totalHw = rawBuf[rawBuf.length - 1].tRaw - rawBuf[0].tRaw;
+        if (totalHw > 0) {
+            const ratio = totalHw / totalPerfMs;
+            if (ratio > 0.85 && ratio < 1.15) {
+                hwScale = 1.0;
+                useHw = true;
+            } else if (ratio > 850 && ratio < 1150) {
+                hwScale = 0.001; // microseconden -> ms
+                useHw = true;
+            } else if (ratio > 0.00085 && ratio < 0.00115) {
+                hwScale = 1000.0; // seconden -> ms
+                useHw = true;
+            } else if (ratio > 850000 && ratio < 1150000) {
+                hwScale = 1e-6; // nanoseconden -> ms
+                useHw = true;
+            }
+        }
+    }
+
+    const t0 = useHw ? rawBuf[0].tRaw * hwScale : rawBuf[0].tPerf;
+    const timeline = [];
+    let lastT = -1;
+
+    for (let i = 0; i < rawBuf.length; i++) {
+        const tMs = useHw ? (rawBuf[i].tRaw * hwScale - t0) : (rawBuf[i].tPerf - t0);
+        if (tMs > lastT + 0.5) {
+            timeline.push({ t: tMs, x: rawBuf[i].x, y: rawBuf[i].y, z: rawBuf[i].z });
+            lastT = tMs;
+        }
+    }
+    return timeline;
+}
+
+// Fix 2: 3D Principal Component Projection (vindt exacte rotatie-as over gehele meting)
+function projectToPrincipalAxis(timeline) {
+    const n = timeline.length;
+    if (n < 10) return [];
+
+    let mx = 0, my = 0, mz = 0;
+    for (let i = 0; i < n; i++) {
+        mx += timeline[i].x;
+        my += timeline[i].y;
+        mz += timeline[i].z;
+    }
+    mx /= n; my /= n; mz /= n;
+
+    let cxx = 0, cxy = 0, cxz = 0, cyy = 0, cyz = 0, czz = 0;
+    for (let i = 0; i < n; i++) {
+        const dx = timeline[i].x - mx;
+        const dy = timeline[i].y - my;
+        const dz = timeline[i].z - mz;
+        cxx += dx * dx; cxy += dx * dy; cxz += dx * dz;
+        cyy += dy * dy; cyz += dy * dz; czz += dz * dz;
+    }
+
+    // Startvector op as met grootste variantie
+    let vx = 0, vy = 0, vz = 0;
+    if (cxx >= cyy && cxx >= czz) vx = 1;
+    else if (cyy >= cxx && cyy >= czz) vy = 1;
+    else vz = 1;
+
+    // 15 stappen power iteration voor exacte dominante eigenvector
+    for (let iter = 0; iter < 15; iter++) {
+        const nx = cxx * vx + cxy * vy + cxz * vz;
+        const ny = cxy * vx + cyy * vy + cyz * vz;
+        const nz = cxz * vx + cyz * vy + czz * vz;
+        const norm = Math.hypot(nx, ny, nz);
+        if (norm < 1e-12) break;
+        vx = nx / norm;
+        vy = ny / norm;
+        vz = nz / norm;
+    }
+
+    return timeline.map(s => ({
+        t: s.t,
+        omega: s.x * vx + s.y * vy + s.z * vz
+    }));
+}
+
+// Hulpfunctie: ruwe nuldoorgangen met hysteresis
 function detectRoughCrossings(samples, threshold) {
     const crossings = [];
     let armed = 0;
@@ -775,14 +833,12 @@ function detectRoughCrossings(samples, threshold) {
     return crossings;
 }
 
-// Upgrade 3: Lokale Multi-Sample OLS Lineaire Regressie rond elke nuldoorgang (+/- 30 ms venster)
 function refineCrossingTimeOLS(samples, roughCross, windowMs) {
     const tCenter = roughCross.approxTime;
     const localPts = [];
 
     for (let i = 0; i < samples.length; i++) {
-        const dt = samples[i].t - tCenter;
-        if (Math.abs(dt) <= windowMs) {
+        if (Math.abs(samples[i].t - tCenter) <= windowMs) {
             localPts.push(samples[i]);
         }
     }
@@ -791,17 +847,12 @@ function refineCrossingTimeOLS(samples, roughCross, windowMs) {
         const startIdx = Math.max(0, roughCross.idx - 2);
         const endIdx = Math.min(samples.length - 1, roughCross.idx + 1);
         localPts.length = 0;
-        for (let i = startIdx; i <= endIdx; i++) {
-            localPts.push(samples[i]);
-        }
+        for (let i = startIdx; i <= endIdx; i++) localPts.push(samples[i]);
     }
 
-    if (localPts.length < 3) {
-        return roughCross.approxTime;
-    }
+    if (localPts.length < 3) return roughCross.approxTime;
 
-    let sumT = 0;
-    let sumW = 0;
+    let sumT = 0, sumW = 0;
     const n = localPts.length;
     for (let i = 0; i < n; i++) {
         sumT += localPts[i].t;
@@ -810,8 +861,7 @@ function refineCrossingTimeOLS(samples, roughCross, windowMs) {
     const meanT = sumT / n;
     const meanW = sumW / n;
 
-    let num = 0;
-    let den = 0;
+    let num = 0, den = 0;
     for (let i = 0; i < n; i++) {
         const dt = localPts[i].t - meanT;
         const dw = localPts[i].omega - meanW;
@@ -819,20 +869,12 @@ function refineCrossingTimeOLS(samples, roughCross, windowMs) {
         den += dt * dt;
     }
 
-    if (den <= 1e-9 || Math.abs(num) <= 1e-9) {
-        return roughCross.approxTime;
-    }
-
-    const slopeA = num / den;
-    const tZero = meanT - (meanW / slopeA);
-
-    if (Math.abs(tZero - tCenter) > windowMs * 1.25) {
-        return roughCross.approxTime;
-    }
+    if (den <= 1e-9 || Math.abs(num) <= 1e-9) return roughCross.approxTime;
+    const tZero = meanT - (meanW / (num / den));
+    if (Math.abs(tZero - tCenter) > windowMs * 1.25) return roughCross.approxTime;
     return tZero;
 }
 
-// Upgrade 2: Ordinary Least Squares (OLS) Lineaire Regressie over alle nuldoorgangen t_k = T * k + t_0
 function computeOLSSlopePeriodSec(crossTimesMs) {
     if (!crossTimesMs || crossTimesMs.length < 2) return null;
 
@@ -860,8 +902,7 @@ function computeOLSSlopePeriodSec(crossTimesMs) {
     const n = cleanPts.length;
     if (n < 2) return null;
 
-    let sumK = 0;
-    let sumT = 0;
+    let sumK = 0, sumT = 0;
     for (let i = 0; i < n; i++) {
         sumK += cleanPts[i].k;
         sumT += cleanPts[i].t;
@@ -869,8 +910,7 @@ function computeOLSSlopePeriodSec(crossTimesMs) {
     const meanK = sumK / n;
     const meanT = sumT / n;
 
-    let num = 0;
-    let den = 0;
+    let num = 0, den = 0;
     for (let i = 0; i < n; i++) {
         const dk = cleanPts[i].k - meanK;
         const dt = cleanPts[i].t - meanT;
@@ -879,63 +919,183 @@ function computeOLSSlopePeriodSec(crossTimesMs) {
     }
 
     if (den <= 0) return null;
-    const periodSec = (num / den) / 1000.0;
-    return { periodSec, weight: den, count: n };
+    return { periodSec: (num / den) / 1000.0, weight: den, count: n };
 }
 
-// Upgrade 5: Damping Ratio (Logarithmic Decrement delta) frequentie-correctie
-function computeLogDecrementFactor(samples, cleanCrossings) {
-    if (!ENABLE_DAMPING_CORRECTION || cleanCrossings.length < 5) return 1.0;
+// Lineaire stelsel-oplosser (Gauss-eliminatie met partial pivoting voor 3x3 en 5x5)
+function solveLinearSystem(A, b) {
+    const n = b.length;
+    const M = A.map((row, i) => [...row, b[i]]);
 
-    const halfCyclePeaks = [];
-    for (let m = 0; m < cleanCrossings.length - 1; m++) {
-        const tStart = cleanCrossings[m].time;
-        const tEnd = cleanCrossings[m + 1].time;
-        let maxAbsW = 0;
-
-        for (let i = 0; i < samples.length; i++) {
-            const st = samples[i].t;
-            if (st >= tStart && st <= tEnd) {
-                const absW = Math.abs(samples[i].omega);
-                if (absW > maxAbsW) maxAbsW = absW;
+    for (let col = 0; col < n; col++) {
+        let maxRow = col;
+        let maxVal = Math.abs(M[col][col]);
+        for (let r = col + 1; r < n; r++) {
+            const v = Math.abs(M[r][col]);
+            if (v > maxVal) {
+                maxVal = v;
+                maxRow = r;
             }
         }
-        if (maxAbsW > PEAK_THRESHOLD) {
-            halfCyclePeaks.push({ cyclePos: m * 0.5, lnPeak: Math.log(maxAbsW) });
+        if (maxVal < 1e-12) return null;
+        if (maxRow !== col) {
+            const tmp = M[col];
+            M[col] = M[maxRow];
+            M[maxRow] = tmp;
+        }
+
+        const pivot = M[col][col];
+        for (let r = col + 1; r < n; r++) {
+            const factor = M[r][col] / pivot;
+            for (let c = col; c <= n; c++) {
+                M[r][c] -= factor * M[col][c];
+            }
         }
     }
 
-    if (halfCyclePeaks.length < 4) return 1.0;
-
-    let sumX = 0;
-    let sumY = 0;
-    const n = halfCyclePeaks.length;
-    for (let i = 0; i < n; i++) {
-        sumX += halfCyclePeaks[i].cyclePos;
-        sumY += halfCyclePeaks[i].lnPeak;
+    const x = new Array(n).fill(0);
+    for (let r = n - 1; r >= 0; r--) {
+        let sum = M[r][n];
+        for (let c = r + 1; c < n; c++) {
+            sum -= M[r][c] * x[c];
+        }
+        x[r] = sum / M[r][r];
     }
-    const meanX = sumX / n;
-    const meanY = sumY / n;
-
-    let num = 0;
-    let den = 0;
-    for (let i = 0; i < n; i++) {
-        const dx = halfCyclePeaks[i].cyclePos - meanX;
-        const dy = halfCyclePeaks[i].lnPeak - meanY;
-        num += dx * dy;
-        den += dx * dx;
-    }
-
-    if (den <= 0) return 1.0;
-    const delta = -(num / den);
-
-    if (delta <= 0 || delta > 1.2) return 1.0;
-
-    const zetaRatio = delta / (2.0 * Math.PI);
-    return 1.0 / Math.sqrt(1.0 + zetaRatio * zetaRatio);
+    return x;
 }
 
-// Bewezen v5 fallback-berekening als er minder cycli zijn opgenomen
+// Fix 3: Volledige Gedempte Sinus-Fit (Levenberg-Marquardt) over ALLE samples
+// Model: omega(t) = exp(-alpha * t) * (a * cos(w * t) + b * sin(w * t)) + c
+function fitDampedSineLM(samples, initPeriodSec) {
+    const n = samples.length;
+    if (n < 20 || !initPeriodSec || initPeriodSec <= 0) return null;
+
+    const t0Ms = samples[0].t;
+    const ts = new Float64Array(n);
+    const ys = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        ts[i] = (samples[i].t - t0Ms) / 1000.0;
+        ys[i] = samples[i].omega;
+    }
+
+    let w = (2.0 * Math.PI) / initPeriodSec;
+    let alpha = 0.05;
+
+    // Stap 1: Exacte lineaire startwaarden voor (a, b, c) bij gegeven (w, alpha)
+    const A3 = [[0, 0, 0], [0, 0, 0], [0, 0, 0]];
+    const b3 = [0, 0, 0];
+    for (let i = 0; i < n; i++) {
+        const t = ts[i];
+        const E = Math.exp(-alpha * t);
+        const f0 = E * Math.cos(w * t);
+        const f1 = E * Math.sin(w * t);
+        const f2 = 1.0;
+        const y = ys[i];
+
+        A3[0][0] += f0 * f0; A3[0][1] += f0 * f1; A3[0][2] += f0 * f2;
+        A3[1][1] += f1 * f1; A3[1][2] += f1 * f2;
+        A3[2][2] += f2 * f2;
+        b3[0] += f0 * y; b3[1] += f1 * y; b3[2] += f2 * y;
+    }
+    A3[1][0] = A3[0][1]; A3[2][0] = A3[0][2]; A3[2][1] = A3[1][2];
+
+    const initLin = solveLinearSystem(A3, b3);
+    if (!initLin) return null;
+    let a = initLin[0], b = initLin[1], c = initLin[2];
+
+    const evalSSE = (pa, pb, pw, palpha, pc) => {
+        let sum = 0;
+        for (let i = 0; i < n; i++) {
+            const t = ts[i];
+            const pred = Math.exp(-palpha * t) * (pa * Math.cos(pw * t) + pb * Math.sin(pw * t)) + pc;
+            const r = ys[i] - pred;
+            sum += r * r;
+        }
+        return sum;
+    };
+
+    let sse = evalSSE(a, b, w, alpha, c);
+    let lambda = 1e-3;
+
+    // Stap 2: Levenberg-Marquardt iteraties (convergeert doorgaans binnen 5-8 stappen)
+    for (let iter = 0; iter < 15; iter++) {
+        const JTJ = Array.from({ length: 5 }, () => new Array(5).fill(0));
+        const JTr = new Array(5).fill(0);
+
+        for (let i = 0; i < n; i++) {
+            const t = ts[i];
+            const E = Math.exp(-alpha * t);
+            const C = Math.cos(w * t);
+            const S = Math.sin(w * t);
+            const u = a * C + b * S;
+            const pred = E * u + c;
+            const r = ys[i] - pred;
+
+            const j0 = E * C;
+            const j1 = E * S;
+            const j2 = E * t * (-a * S + b * C);
+            const j3 = -t * E * u;
+            const j4 = 1.0;
+            const J = [j0, j1, j2, j3, j4];
+
+            for (let row = 0; row < 5; row++) {
+                JTr[row] += J[row] * r;
+                for (let col = row; col < 5; col++) {
+                    JTJ[row][col] += J[row] * J[col];
+                }
+            }
+        }
+
+        for (let row = 0; row < 5; row++) {
+            for (let col = 0; col < row; col++) JTJ[row][col] = JTJ[col][row];
+            JTJ[row][row] += lambda * Math.max(JTJ[row][row], 1e-6);
+        }
+
+        const delta = solveLinearSystem(JTJ, JTr);
+        if (!delta) {
+            lambda = Math.min(1e6, lambda * 10.0);
+            continue;
+        }
+
+        const a2 = a + delta[0];
+        const b2 = b + delta[1];
+        const w2 = w + delta[2];
+        const alpha2 = Math.max(0.0, Math.min(3.0, alpha + delta[3]));
+        const c2 = c + delta[4];
+
+        if (w2 <= 1.5 || w2 >= 40.0) {
+            lambda = Math.min(1e6, lambda * 10.0);
+            continue;
+        }
+
+        const sse2 = evalSSE(a2, b2, w2, alpha2, c2);
+        if (sse2 < sse) {
+            a = a2; b = b2; w = w2; alpha = alpha2; c = c2;
+            sse = sse2;
+            lambda = Math.max(1e-7, lambda * 0.3);
+            if (Math.abs(delta[2]) < 1e-6 && Math.abs(delta[3]) < 1e-6) break;
+        } else {
+            lambda = Math.min(1e6, lambda * 5.0);
+        }
+    }
+
+    const amp0 = Math.hypot(a, b);
+    if (amp0 < PEAK_THRESHOLD * 0.5) return null;
+
+    const rmse = Math.sqrt(sse / n);
+    const fitResidual = rmse / amp0;
+
+    // Exacte analytische dempingscorrectie: omega_0 = sqrt(omega_d^2 + alpha^2)
+    const w0 = ENABLE_DAMPING_CORRECTION ? Math.sqrt(w * w + alpha * alpha) : w;
+    const periodSec = (2.0 * Math.PI) / w0;
+
+    if (periodSec < 0.18 || periodSec > 3.0) return null;
+    if (Math.abs(periodSec - initPeriodSec) / initPeriodSec > 0.08) return null;
+    if (fitResidual > 0.35) return null;
+
+    return { periodSec, fitResidual, alpha, amp0 };
+}
+
 function computeFallbackPeriodV5() {
     let fullCyclePeriods = [];
 
@@ -965,17 +1125,24 @@ function computeFallbackPeriodV5() {
 }
 
 function computeHighPrecisionPeriod() {
-    if (!rawGyroSamples || rawGyroSamples.length < 10) {
+    const timeline = buildCleanTimeline(rawGyroSamples);
+    if (timeline.length < 15) {
         return computeFallbackPeriodV5();
     }
 
-    // Stap 1: Eerste ruwe nuldoorgangen vinden om een geheel aantal cycli af te bakenen
-    const pass1Crossings = detectRoughCrossings(rawGyroSamples, PEAK_THRESHOLD);
+    const totalSec = (timeline[timeline.length - 1].t - timeline[0].t) / 1000.0;
+    const sampleRateHz = totalSec > 0 ? Math.round((timeline.length - 1) / totalSec) : 0;
+
+    // Projecteer alle 3 assen op de exacte 3D rotatie-as
+    const projectedSamples = projectToPrincipalAxis(timeline);
+
+    // Stap 1: Ruwe nuldoorgangen vinden om een geheel aantal cycli af te bakenen
+    const pass1Crossings = detectRoughCrossings(projectedSamples, PEAK_THRESHOLD);
     if (pass1Crossings.length < 3) {
         return computeFallbackPeriodV5();
     }
 
-    // Stap 2: DC-bias berekenen over een geheel aantal volledige cycli
+    // Stap 2: DC-bias verwijderen over een geheel aantal cycli
     const firstDir = pass1Crossings[0].direction;
     let lastSameDirCross = pass1Crossings[0];
     for (let i = pass1Crossings.length - 1; i >= 1; i--) {
@@ -985,23 +1152,22 @@ function computeHighPrecisionPeriod() {
         }
     }
 
-    let dcSum = 0;
-    let dcCount = 0;
-    for (let i = 0; i < rawGyroSamples.length; i++) {
-        const st = rawGyroSamples[i].t;
+    let dcSum = 0, dcCount = 0;
+    for (let i = 0; i < projectedSamples.length; i++) {
+        const st = projectedSamples[i].t;
         if (st >= pass1Crossings[0].approxTime && st <= lastSameDirCross.approxTime) {
-            dcSum += rawGyroSamples[i].omega;
+            dcSum += projectedSamples[i].omega;
             dcCount++;
         }
     }
     const dcBias = dcCount > 10 ? (dcSum / dcCount) : 0;
 
-    const cleanSamples = rawGyroSamples.map(s => ({
+    const cleanSamples = projectedSamples.map(s => ({
         t: s.t,
         omega: s.omega - dcBias
     }));
 
-    // Stap 3: Detecteer nuldoorgangen op het bias-vrije signaal en verfijn met lokale OLS regressie
+    // Stap 3: Initiële periode bepalen via nuldoorgangs-OLS
     const roughCrossings = detectRoughCrossings(cleanSamples, PEAK_THRESHOLD);
     if (roughCrossings.length < 3) {
         return computeFallbackPeriodV5();
@@ -1020,7 +1186,7 @@ function computeHighPrecisionPeriod() {
         direction: rc.direction
     }));
 
-    // Stap 4: Sla de eerste inslingercyclus over als er genoeg cycli zijn opgenomen
+    // Stap 4: Sla de eerste inslingercyclus over en pak maximaal 5 schone cycli
     let skipCount = 0;
     if (refinedCrossings.length >= SETTLING_CROSSINGS_TO_SKIP + 5) {
         skipCount = SETTLING_CROSSINGS_TO_SKIP;
@@ -1036,42 +1202,67 @@ function computeHighPrecisionPeriod() {
     const cleanRising = [];
     const cleanFalling = [];
     for (let i = 0; i < windowedCrossings.length; i++) {
-        if (windowedCrossings[i].direction === 1) {
-            cleanRising.push(windowedCrossings[i].time);
-        } else {
-            cleanFalling.push(windowedCrossings[i].time);
-        }
+        if (windowedCrossings[i].direction === 1) cleanRising.push(windowedCrossings[i].time);
+        else cleanFalling.push(windowedCrossings[i].time);
     }
 
-    // Stap 5: OLS Lineaire Regressie op stijgende én dalende flanken
     const fitRising = computeOLSSlopePeriodSec(cleanRising);
     const fitFalling = computeOLSSlopePeriodSec(cleanFalling);
 
-    let dampedPeriodSec = null;
+    let initPeriodSec = null;
     if (fitRising && fitFalling) {
-        dampedPeriodSec = (fitRising.periodSec * fitRising.weight + fitFalling.periodSec * fitFalling.weight) /
-                          (fitRising.weight + fitFalling.weight);
+        initPeriodSec = (fitRising.periodSec * fitRising.weight + fitFalling.periodSec * fitFalling.weight) /
+                        (fitRising.weight + fitFalling.weight);
     } else if (fitRising) {
-        dampedPeriodSec = fitRising.periodSec;
+        initPeriodSec = fitRising.periodSec;
     } else if (fitFalling) {
-        dampedPeriodSec = fitFalling.periodSec;
+        initPeriodSec = fitFalling.periodSec;
     } else {
+        initPeriodSec = (windowedCrossings[2].time - windowedCrossings[0].time) / 1000.0;
+    }
+
+    if (!initPeriodSec || initPeriodSec < 0.18 || initPeriodSec > 3.0) {
         return computeFallbackPeriodV5();
     }
 
-    if (!dampedPeriodSec || dampedPeriodSec < 0.18 || dampedPeriodSec > 3.0) {
-        return computeFallbackPeriodV5();
+    // Stap 5: Volledige Gedempte Sinus-Fit over het schone venster
+    const tWinStart = windowedCrossings[0].time;
+    const tWinEnd = windowedCrossings[windowedCrossings.length - 1].time;
+    const fitSamples = cleanSamples.filter(s => s.t >= tWinStart && s.t <= tWinEnd);
+    const cyclesUsed = (windowedCrossings.length - 1) / 2.0;
+
+    const sineFit = fitDampedSineLM(fitSamples, initPeriodSec);
+    if (sineFit) {
+        lastFitDiagnostics = {
+            fitResidual: sineFit.fitResidual,
+            sampleRateHz: sampleRateHz,
+            cyclesUsed: cyclesUsed,
+            method: 'LM-Sine'
+        };
+        return sineFit.periodSec;
     }
 
-    // Stap 6: Correctie voor dempingsfactor
-    const dampingCorrectionFactor = computeLogDecrementFactor(cleanSamples, windowedCrossings);
-    return dampedPeriodSec * dampingCorrectionFactor;
+    // Fallback naar OLS als de sinus-fit niet convergeerde
+    lastFitDiagnostics = {
+        fitResidual: null,
+        sampleRateHz: sampleRateHz,
+        cyclesUsed: cyclesUsed,
+        method: 'OLS'
+    };
+    return initPeriodSec;
 }
 
 // --- Fysica Model (Swingweight & Twistweight) ---
 function calculateRacketMetrics(period) {
     lastMeasuredPeriodSec = period;
-    if (valPeriod) valPeriod.innerText = `${period.toFixed(4)}s`;
+    if (valPeriod) {
+        if (lastFitDiagnostics && lastFitDiagnostics.fitResidual !== null) {
+            const fitPct = (lastFitDiagnostics.fitResidual * 100).toFixed(1);
+            valPeriod.innerText = `${period.toFixed(4)}s (Fit ${fitPct}%)`;
+        } else {
+            valPeriod.innerText = `${period.toFixed(4)}s`;
+        }
+    }
 
     const m_kg = parseNumInput(racketMassInput.value, 305) / 1000.0;
     const bp_m = parseNumInput(racketBalanceInput.value, 32.0) / 100.0;
@@ -1195,7 +1386,7 @@ function updateUIState(state) {
     }
 }
 
-// --- HOOFDMETING WORKFLOW MET 3 SECONDEN AANZWENGELTIJD + HIGH-PRECISION OLS ---
+// --- HOOFDMETING WORKFLOW MET 3 SECONDEN AANZWENGELTIJD + DAMPED SINE FIT ---
 function startMeasurementWorkflow() {
     if (isMeasuring || mainActionBtn.dataset.state === 'preparing') return;
 
@@ -1230,7 +1421,7 @@ function startMeasurementWorkflow() {
                 clearTimeout(measurementTimeoutId);
 
                 const avgPeriod = computeHighPrecisionPeriod();
-                if (!avgPeriod || halfPeriodReadings.length < 2) {
+                if (!avgPeriod) {
                     if (statusMessage) statusMessage.innerText = t('errQuiet');
                     mainActionBtn.textContent = `Start ${currentMode === 'sw' ? 'SW' : 'TWIST'}`;
                     mainActionBtn.dataset.state = 'ready_to_measure';
@@ -1343,7 +1534,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
     }
 
     const originalText = rodNumber === 1 ? t('calT1Btn') : t('calT2Btn');
-    const calRecordSec = 3.5;
+    const calRecordSec = 6.5;
     let prep = Math.ceil(PREP_DURATION_SEC);
     btnElement.disabled = true;
     btnElement.style.backgroundColor = "var(--brand-green)";
@@ -1358,7 +1549,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
             clearInterval(prepInterval);
             btnElement.style.backgroundColor = "var(--brand-navy-dark)";
             btnElement.style.color = "#fff";
-            btnElement.innerText = `${t('recording')} (${calRecordSec}s)`;
+            btnElement.innerText = `${t('recording')} (5 cycli)`;
 
             resetGyroTracking();
             isMeasuring = true;
@@ -1375,7 +1566,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                 btnElement.disabled = false;
 
                 const avgPeriod = computeHighPrecisionPeriod();
-                if (!avgPeriod || halfPeriodReadings.length < 2) {
+                if (!avgPeriod) {
                     btnElement.innerText = t('errQuiet');
                     btnElement.style.backgroundColor = "var(--red-outlier)";
                     setTimeout(() => {
@@ -1386,16 +1577,20 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                     return;
                 }
 
+                const fitTag = (lastFitDiagnostics && lastFitDiagnostics.fitResidual !== null)
+                    ? ` (Fit ${(lastFitDiagnostics.fitResidual * 100).toFixed(1)}%)`
+                    : '';
+
                 if (rodNumber === 1) {
                     calReadingsT1.push(avgPeriod);
                     tempT1 = calReadingsT1.reduce((a, b) => a + b, 0) / calReadingsT1.length;
                     if (calT1Display) calT1Display.innerText = `${tempT1.toFixed(4)} s`;
-                    if (calCount1Badge) calCount1Badge.innerText = `${calReadingsT1.length}x gemeten`;
+                    if (calCount1Badge) calCount1Badge.innerText = `${calReadingsT1.length}x gemeten${fitTag}`;
                 } else {
                     calReadingsT2.push(avgPeriod);
                     tempT2 = calReadingsT2.reduce((a, b) => a + b, 0) / calReadingsT2.length;
                     if (calT2Display) calT2Display.innerText = `${tempT2.toFixed(4)} s`;
-                    if (calCount2Badge) calCount2Badge.innerText = `${calReadingsT2.length}x gemeten`;
+                    if (calCount2Badge) calCount2Badge.innerText = `${calReadingsT2.length}x gemeten${fitTag}`;
                 }
 
                 btnElement.innerText = originalText;
