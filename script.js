@@ -1124,6 +1124,21 @@ function computeFallbackPeriodV5() {
     return listToUse.reduce((a, b) => a + b, 0) / listToUse.length;
 }
 
+function computeRobustMedianPeriodSec(risingMs, fallingMs) {
+    const diffs = [];
+    for (let i = 1; i < risingMs.length; i++) {
+        const d = (risingMs[i] - risingMs[i - 1]) / 1000.0;
+        if (d >= 0.18 && d <= 3.0) diffs.push(d);
+    }
+    for (let i = 1; i < fallingMs.length; i++) {
+        const d = (fallingMs[i] - fallingMs[i - 1]) / 1000.0;
+        if (d >= 0.18 && d <= 3.0) diffs.push(d);
+    }
+    if (diffs.length === 0) return null;
+    diffs.sort((a, b) => a - b);
+    return diffs[Math.floor(diffs.length / 2)];
+}
+
 function computeHighPrecisionPeriod() {
     const timeline = buildCleanTimeline(rawGyroSamples);
     if (timeline.length < 15) {
@@ -1134,10 +1149,30 @@ function computeHighPrecisionPeriod() {
     const sampleRateHz = totalSec > 0 ? Math.round((timeline.length - 1) / totalSec) : 0;
 
     // Projecteer alle 3 assen op de exacte 3D rotatie-as
-    const projectedSamples = projectToPrincipalAxis(timeline);
+    const projectedAll = projectToPrincipalAxis(timeline);
+
+    // Fix v6.3: Snijd eventuele stilstand of handbeweging vóór het loslaten weg door te starten vanaf de hoogste piek
+    let maxAbsW = 0;
+    let peakIdx = 0;
+    for (let i = 0; i < projectedAll.length; i++) {
+        const aw = Math.abs(projectedAll[i].omega);
+        if (aw > maxAbsW) {
+            maxAbsW = aw;
+            peakIdx = i;
+        }
+    }
+    if (maxAbsW < PEAK_THRESHOLD * 1.2) {
+        return null;
+    }
+
+    // Alleen bijsnijden als er na de hoofdpiek nog genoeg samples overblijven
+    const projectedSamples = (projectedAll.length - peakIdx >= 20)
+        ? projectedAll.slice(peakIdx)
+        : projectedAll;
 
     // Stap 1: Ruwe nuldoorgangen vinden om een geheel aantal cycli af te bakenen
-    const pass1Crossings = detectRoughCrossings(projectedSamples, PEAK_THRESHOLD);
+    const roughThresh = Math.max(PEAK_THRESHOLD, maxAbsW * 0.08);
+    const pass1Crossings = detectRoughCrossings(projectedSamples, roughThresh);
     if (pass1Crossings.length < 3) {
         return computeFallbackPeriodV5();
     }
@@ -1167,8 +1202,8 @@ function computeHighPrecisionPeriod() {
         omega: s.omega - dcBias
     }));
 
-    // Stap 3: Initiële periode bepalen via nuldoorgangs-OLS
-    const roughCrossings = detectRoughCrossings(cleanSamples, PEAK_THRESHOLD);
+    // Stap 3: Nuldoorgangen detecteren en verfijnen
+    const roughCrossings = detectRoughCrossings(cleanSamples, roughThresh);
     if (roughCrossings.length < 3) {
         return computeFallbackPeriodV5();
     }
@@ -1208,6 +1243,7 @@ function computeHighPrecisionPeriod() {
 
     const fitRising = computeOLSSlopePeriodSec(cleanRising);
     const fitFalling = computeOLSSlopePeriodSec(cleanFalling);
+    const medianPeriodSec = computeRobustMedianPeriodSec(cleanRising, cleanFalling);
 
     let initPeriodSec = null;
     if (fitRising && fitFalling) {
@@ -1217,39 +1253,64 @@ function computeHighPrecisionPeriod() {
         initPeriodSec = fitRising.periodSec;
     } else if (fitFalling) {
         initPeriodSec = fitFalling.periodSec;
+    } else if (medianPeriodSec) {
+        initPeriodSec = medianPeriodSec;
     } else {
-        initPeriodSec = (windowedCrossings[2].time - windowedCrossings[0].time) / 1000.0;
+        initPeriodSec = (estHalfPeriodMs * 2.0) / 1000.0;
     }
 
     if (!initPeriodSec || initPeriodSec < 0.18 || initPeriodSec > 3.0) {
         return computeFallbackPeriodV5();
     }
 
-    // Stap 5: Volledige Gedempte Sinus-Fit over het schone venster
+    // Stap 5: Volledige Gedempte Sinus-Fit + automatische check op sub-harmonischen (T/2, T/3, T/4)
     const tWinStart = windowedCrossings[0].time;
     const tWinEnd = windowedCrossings[windowedCrossings.length - 1].time;
     const fitSamples = cleanSamples.filter(s => s.t >= tWinStart && s.t <= tWinEnd);
     const cyclesUsed = (windowedCrossings.length - 1) / 2.0;
 
-    const sineFit = fitDampedSineLM(fitSamples, initPeriodSec);
-    if (sineFit) {
+    const candidates = [initPeriodSec];
+    if (medianPeriodSec && Math.abs(medianPeriodSec - initPeriodSec) / initPeriodSec > 0.04) {
+        candidates.push(medianPeriodSec);
+    }
+
+    let bestFit = null;
+    for (const cand of candidates) {
+        const fit = fitDampedSineLM(fitSamples, cand);
+        if (fit && (!bestFit || fit.fitResidual < bestFit.fitResidual)) {
+            bestFit = fit;
+        }
+    }
+
+    if (!bestFit || bestFit.fitResidual > 0.05) {
+        for (const div of [2, 3, 4, 0.5]) {
+            const cand = initPeriodSec / div;
+            if (cand >= 0.18 && cand <= 3.0) {
+                const fit = fitDampedSineLM(fitSamples, cand);
+                if (fit && (!bestFit || fit.fitResidual < bestFit.fitResidual)) {
+                    bestFit = fit;
+                }
+            }
+        }
+    }
+
+    if (bestFit) {
         lastFitDiagnostics = {
-            fitResidual: sineFit.fitResidual,
+            fitResidual: bestFit.fitResidual,
             sampleRateHz: sampleRateHz,
             cyclesUsed: cyclesUsed,
             method: 'LM-Sine'
         };
-        return sineFit.periodSec;
+        return bestFit.periodSec;
     }
 
-    // Fallback naar OLS als de sinus-fit niet convergeerde
     lastFitDiagnostics = {
         fitResidual: null,
         sampleRateHz: sampleRateHz,
         cyclesUsed: cyclesUsed,
         method: 'OLS'
     };
-    return initPeriodSec;
+    return medianPeriodSec || initPeriodSec;
 }
 
 // --- Fysica Model (Swingweight & Twistweight) ---
@@ -1557,6 +1618,17 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
             let calFinishHandled = false;
             let calTimeoutId = null;
 
+            const rejectCalSwing = (msg) => {
+                btnElement.innerText = msg;
+                btnElement.style.backgroundColor = "var(--red-outlier)";
+                btnElement.style.color = "#fff";
+                setTimeout(() => {
+                    btnElement.innerText = originalText;
+                    btnElement.style.backgroundColor = "var(--brand-teal)";
+                    btnElement.style.color = "#fff";
+                }, 2600);
+            };
+
             const finalizeRodMeasurement = () => {
                 if (calFinishHandled) return;
                 calFinishHandled = true;
@@ -1567,30 +1639,46 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
 
                 const avgPeriod = computeHighPrecisionPeriod();
                 if (!avgPeriod) {
-                    btnElement.innerText = t('errQuiet');
-                    btnElement.style.backgroundColor = "var(--red-outlier)";
-                    setTimeout(() => {
-                        btnElement.innerText = originalText;
-                        btnElement.style.backgroundColor = "var(--brand-teal)";
-                        btnElement.style.color = "#fff";
-                    }, 2500);
+                    rejectCalSwing(t('errQuiet'));
                     return;
                 }
 
-                const fitTag = (lastFitDiagnostics && lastFitDiagnostics.fitResidual !== null)
-                    ? ` (Fit ${(lastFitDiagnostics.fitResidual * 100).toFixed(1)}%)`
-                    : '';
+                // Fix v6.3: Strenge kwaliteitskeuring zodat een mislukte slag het gemiddelde niet verpest
+                const hasCleanFit = lastFitDiagnostics &&
+                                    lastFitDiagnostics.method === 'LM-Sine' &&
+                                    lastFitDiagnostics.fitResidual !== null &&
+                                    lastFitDiagnostics.fitResidual <= 0.06;
+
+                if (!hasCleanFit) {
+                    const fitInfo = (lastFitDiagnostics && lastFitDiagnostics.fitResidual !== null)
+                        ? `Fit ${(lastFitDiagnostics.fitResidual * 100).toFixed(1)}%`
+                        : 'Geen schone sinus';
+                    rejectCalSwing(`Ongeldig (${fitInfo}) - opnieuw`);
+                    return;
+                }
+
+                const targetList = rodNumber === 1 ? calReadingsT1 : calReadingsT2;
+                if (targetList.length > 0) {
+                    const prevMean = targetList.reduce((a, b) => a + b, 0) / targetList.length;
+                    if (Math.abs(avgPeriod - prevMean) / prevMean > 0.08) {
+                        rejectCalSwing(`Uitschieter (${avgPeriod.toFixed(4)}s) genegeerd`);
+                        return;
+                    }
+                }
+
+                const fitPct = (lastFitDiagnostics.fitResidual * 100).toFixed(1);
+                const detailTag = `${targetList.length + 1}x | ${avgPeriod.toFixed(4)}s (Fit ${fitPct}%)`;
 
                 if (rodNumber === 1) {
                     calReadingsT1.push(avgPeriod);
                     tempT1 = calReadingsT1.reduce((a, b) => a + b, 0) / calReadingsT1.length;
                     if (calT1Display) calT1Display.innerText = `${tempT1.toFixed(4)} s`;
-                    if (calCount1Badge) calCount1Badge.innerText = `${calReadingsT1.length}x gemeten${fitTag}`;
+                    if (calCount1Badge) calCount1Badge.innerText = detailTag;
                 } else {
                     calReadingsT2.push(avgPeriod);
                     tempT2 = calReadingsT2.reduce((a, b) => a + b, 0) / calReadingsT2.length;
                     if (calT2Display) calT2Display.innerText = `${tempT2.toFixed(4)} s`;
-                    if (calCount2Badge) calCount2Badge.innerText = `${calReadingsT2.length}x gemeten${fitTag}`;
+                    if (calCount2Badge) calCount2Badge.innerText = detailTag;
                 }
 
                 btnElement.innerText = originalText;
@@ -1598,7 +1686,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                 btnElement.style.color = "#fff";
 
                 const result = processCalibrationCalculations();
-                if (result && tempT1 && tempT2) {
+                if (result && result.valid && tempT1 && tempT2) {
                     KAPPA = result.kappa;
                     I_0 = result.i0;
                     localStorage.setItem('cal_kappa', KAPPA);
@@ -1651,23 +1739,32 @@ function processCalibrationCalculations() {
             const rawI0 = calculatedKappa * factor1 - iRod1;
             const calculatedI0 = Math.max(0.00001, rawI0);
 
+            // Fysische grenscheck: voorkom opslaan van onmogelijke waarden
+            const isPlausible = calculatedKappa > 0.2 && calculatedKappa < 20.0 && rawI0 > -0.001 && rawI0 < 0.015;
+
             if (calculatedKappa > 0) {
                 if (calInputKappa) calInputKappa.value = calculatedKappa.toFixed(4);
                 if (calInputI0) calInputI0.value = calculatedI0.toFixed(5);
                 if (calStatusHint) {
-                    if (rawI0 < 0) {
-                        calStatusHint.innerText = `⚠️ Let op: I₀ kwam negatief uit (${rawI0.toFixed(5)}). Controleer of massa/offset kloppen en meet beide staven opnieuw.`;
+                    if (!isPlausible) {
+                        calStatusHint.innerText = `⚠️ Onrealistische kalibratie (κ=${calculatedKappa.toFixed(2)}, I₀=${rawI0.toFixed(5)}). Reset en meet beide staven opnieuw.`;
+                    } else if (rawI0 < 0) {
+                        calStatusHint.innerText = `⚠️ Let op: I₀ kwam licht negatief uit (${rawI0.toFixed(5)}). Controleer offset en waterpas.`;
                     } else {
-                        calStatusHint.innerText = `✅ 2-Staven kalibratie compleet & actief! Zowel κ (${calculatedKappa.toFixed(4)}) als I₀ (${calculatedI0.toFixed(5)}) zijn berekend.`;
+                        calStatusHint.innerText = `✅ 2-Staven kalibratie compleet & actief! κ = ${calculatedKappa.toFixed(4)} | I₀ = ${calculatedI0.toFixed(5)} (${(calculatedI0 * 10000).toFixed(1)} kg·cm²)`;
                     }
                 }
-                return { kappa: calculatedKappa, i0: calculatedI0 };
+                return { kappa: calculatedKappa, i0: calculatedI0, valid: isPlausible };
             }
         }
     }
 
     if ((tempT1 && tempT1 > 0) || (tempT2 && tempT2 > 0)) {
-        const activeI0 = parseNumInput(calInputI0 ? calInputI0.value : I_0, I_0);
+        let activeI0 = parseNumInput(calInputI0 ? calInputI0.value : I_0, DEFAULT_I0);
+        if (activeI0 < 0 || activeI0 > 0.015) {
+            activeI0 = DEFAULT_I0;
+            if (calInputI0) calInputI0.value = DEFAULT_I0.toFixed(5);
+        }
         const usedT = tempT1 || tempT2;
         const usedIRod = tempT1 ? iRod1 : iRod2;
         const rodLabel = tempT1 ? "Staaf 1" : "Staaf 2";
@@ -1678,9 +1775,9 @@ function processCalibrationCalculations() {
         if (calculatedKappa > 0) {
             if (calInputKappa) calInputKappa.value = calculatedKappa.toFixed(4);
             if (calStatusHint) {
-                calStatusHint.innerText = `ℹ️ Alleen ${rodLabel} gemeten (κ berekend met huidige I₀). Meet ook de andere staaf om I₀ automatisch te bepalen!`;
+                calStatusHint.innerText = `ℹ️ Alleen ${rodLabel} gemeten (κ berekend met I₀=${activeI0.toFixed(5)}). Meet ook de andere staaf om I₀ exact te bepalen!`;
             }
-            return { kappa: calculatedKappa, i0: activeI0 };
+            return { kappa: calculatedKappa, i0: activeI0, valid: true };
         }
     }
 
@@ -2475,7 +2572,14 @@ document.addEventListener('DOMContentLoaded', () => {
             if (calT2Display) calT2Display.innerText = "- s";
             if (calCount1Badge) calCount1Badge.innerText = "0x gemeten";
             if (calCount2Badge) calCount2Badge.innerText = "0x gemeten";
-            if (calStatusHint) calStatusHint.innerText = "";
+            // Herstel eventuele ontspoorde waarden in de invoervelden naar veilige startwaarden
+            if (calInputI0 && (parseNumInput(calInputI0.value, 0) > 0.015 || parseNumInput(calInputI0.value, 0) <= 0.00001)) {
+                calInputI0.value = DEFAULT_I0.toFixed(5);
+            }
+            if (calInputKappa && (parseNumInput(calInputKappa.value, 0) > 20 || parseNumInput(calInputKappa.value, 0) <= 0.1)) {
+                calInputKappa.value = DEFAULT_KAPPA.toFixed(4);
+            }
+            if (calStatusHint) calStatusHint.innerText = "Metingen gereset. Meet nu Staaf 1 en Staaf 2.";
         });
     }
 
