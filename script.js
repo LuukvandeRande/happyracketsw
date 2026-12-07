@@ -623,12 +623,7 @@ async function startSensors() {
 }
 
 function processLiveGyroProgress(omega, perfNowMs) {
-    if (omega > PEAK_THRESHOLD) {
-        armedDirection = 1;
-    } else if (omega < -PEAK_THRESHOLD) {
-        armedDirection = -1;
-    }
-
+    // Fix v6.4: Controleer EERST de nuldoorgang met de vorige armedDirection, update pas DAARNA
     if (prevOmega !== null && prevSampleTime !== null && perfNowMs > prevSampleTime) {
         if (armedDirection === 1 && prevOmega > 0 && omega <= 0) {
             const fraction = prevOmega / (prevOmega - omega);
@@ -641,6 +636,12 @@ function processLiveGyroProgress(omega, perfNowMs) {
             recordZeroCrossing(exactCrossTime, 1);
             armedDirection = 0;
         }
+    }
+
+    if (omega > PEAK_THRESHOLD) {
+        armedDirection = 1;
+    } else if (omega < -PEAK_THRESHOLD) {
+        armedDirection = -1;
     }
 
     prevOmega = omega;
@@ -801,34 +802,35 @@ function detectRoughCrossings(samples, threshold) {
         const w = samples[i].omega;
         const tNow = samples[i].t;
 
-        if (w > threshold) armed = 1;
-        else if (w < -threshold) armed = -1;
-
+        // Fix v6.4: Controleer EERST de nuldoorgang vóórdat 'armed' door de nieuwe sample wordt overschreven
         if (i > 0) {
             const wPrev = samples[i - 1].omega;
             const tPrev = samples[i - 1].t;
-            if (tNow <= tPrev) continue;
-
-            if (armed === 1 && wPrev > 0 && w <= 0) {
-                const frac = wPrev / (wPrev - w);
-                const tCross = tPrev + frac * (tNow - tPrev);
-                if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== -1)) {
-                    crossings.push({ approxTime: tCross, idx: i, direction: -1 });
-                    lastCrossTime = tCross;
-                    lastDir = -1;
+            if (tNow > tPrev) {
+                if (armed === 1 && wPrev > 0 && w <= 0) {
+                    const frac = wPrev / (wPrev - w);
+                    const tCross = tPrev + frac * (tNow - tPrev);
+                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== -1)) {
+                        crossings.push({ approxTime: tCross, idx: i, direction: -1 });
+                        lastCrossTime = tCross;
+                        lastDir = -1;
+                    }
+                    armed = 0;
+                } else if (armed === -1 && wPrev < 0 && w >= 0) {
+                    const frac = Math.abs(wPrev) / (Math.abs(wPrev) + w);
+                    const tCross = tPrev + frac * (tNow - tPrev);
+                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== 1)) {
+                        crossings.push({ approxTime: tCross, idx: i, direction: 1 });
+                        lastCrossTime = tCross;
+                        lastDir = 1;
+                    }
+                    armed = 0;
                 }
-                armed = 0;
-            } else if (armed === -1 && wPrev < 0 && w >= 0) {
-                const frac = Math.abs(wPrev) / (Math.abs(wPrev) + w);
-                const tCross = tPrev + frac * (tNow - tPrev);
-                if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== 1)) {
-                    crossings.push({ approxTime: tCross, idx: i, direction: 1 });
-                    lastCrossTime = tCross;
-                    lastDir = 1;
-                }
-                armed = 0;
             }
         }
+
+        if (w > threshold) armed = 1;
+        else if (w < -threshold) armed = -1;
     }
     return crossings;
 }
