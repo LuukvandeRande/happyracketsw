@@ -1,4 +1,4 @@
-const CACHE_NAME = 'happyracket-store-v6.4';
+const CACHE_NAME = 'happyracket-store-v6.5';
 const ASSETS = ['./', './index.html', './styles.css', './script.js', './logo.png'];
 
 self.addEventListener('install', (e) => {

@@ -1,22 +1,28 @@
-// script.js (v6.2 - Full-Waveform Damped Sine Fit & Drift-Free Timeline)
+// script.js (v6.5 - 10-Cycle Fit, Post-Countdown Monitor & Outlier Marking)
 
 // --- Machine Geometrie & Fysica Constanten ---
 const MACHINE_AXIS_CM = 9.05;  // 90.5 mm buttcap tot rotatie-as
 const MACHINE_AXIS_MM = 90.5;
 const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
-const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket op spanning te houden & los te laten
-const RECORD_DURATION_SEC = 6.5;      // Max 6.5s opname (stopt automatisch zodra 5 schone cycli binnen zijn)
+const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket tegen vaste aanslag te houden
+const MONITOR_TIMEOUT_SEC = 10.0;     // Max wachttijd na aftellen tot daadwerkelijk loslaten
+const RECORD_DURATION_SEC = 12.0;     // Max opnameduur na loslaten (stopt eerder zodra 10 schone cycli binnen zijn)
 const WAIT_DURATION_SEC = 2.5;        // Korte rusttijd na meting
 
-// --- v6.2 Gyroscoop Signaalverwerking Constanten ---
+// --- v6.5 Gyroscoop Signaalverwerking Constanten ---
 const PEAK_THRESHOLD = 0.25;          // Hysteresis drempelwaarde (rad/s) tegen stilstand-ruis
+const RELEASE_MOTION_THRESHOLD = 0.45;// Drempel (rad/s) waarop het monitoren overschakelt naar meten
 const SETTLING_CROSSINGS_TO_SKIP = 2; // Sla de eerste 2 nuldoorgangen (1 volledige cyclus) over na loslaten
-const TARGET_CLEAN_CYCLES = 5;        // Meet 5 schone volledige cycli na de inslingercyclus
-const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 11 nuldoorgangen = 5 volledige periodes
+const TARGET_CLEAN_CYCLES = 10;       // Meet 10 schone volledige cycli na de inslingercyclus
+const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 21 nuldoorgangen = 10 volledige periodes
 const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster voor initiële OLS nuldoorgangsschatting
 const POST_CROSSING_BUFFER_MS = 60.0; // Extra opnamebuffer na laatste nuldoorgang
 const ENABLE_DAMPING_CORRECTION = true; // Analytische omrekening van gedempte naar ongedempte periode T_0
+
+// Drempels voor buitenbeentje-markering in de meetlijst
+const FIT_WARNING_THRESHOLD = 0.025;  // Markeer als buitenbeentje bij Fit > 2.5%
+const OUTLIER_SW_DIFF_THRESHOLD = 1.5;// Markeer als buitenbeentje bij > 1.5 kg·cm² afwijking t.o.v. mediaan
 
 // Standaard gekalibreerde machinewaarden (1.8525 Nm/rad en 0.00042 kg·m²)
 const DEFAULT_KAPPA = 1.8525;
@@ -526,15 +532,19 @@ function applyLanguage(lang) {
     }
 }
 
-// --- Gyroscoop & Bewegingssensoren (v6.2 Damped Sine Engine) ---
+// --- Gyroscoop & Bewegingssensoren (v6.5 Damped Sine & Monitor Engine) ---
 let gyroscope = null;
 let sensorAvailable = false;
 
-// v6.2 Buffers & Diagnostics
-let rawGyroSamples = [];       // [{ tRaw, tPerf, x, y, z }, ...]
-let liveCompleteTimeMs = null; // performance.now() moment waarop 5 schone cycli binnen zijn
+// v6.5 Buffers, Monitoring & Fit-geschiedenis
+let rawGyroSamples = [];          // [{ tRaw, tPerf, x, y, z }, ...]
+let liveCompleteTimeMs = null;    // performance.now() moment waarop 10 schone cycli binnen zijn
 let activeFinishCallback = null;
-let lastFitDiagnostics = null; // { fitResidual, sampleRateHz, cyclesUsed, method }
+let lastFitDiagnostics = null;    // { fitResidual, sampleRateHz, cyclesUsed, method }
+let isMonitoringRelease = false;  // Wacht na het aftellen op daadwerkelijke loslaatbeweging
+let onReleaseDetectedCallback = null;
+let swFitHistory = [];            // Fit-waarden per losse SW-meting voor buitenbeentje-markering
+let twistFitHistory = [];         // Fit-waarden per losse TW-meting voor buitenbeentje-markering
 
 function resetGyroTracking() {
     risingCrossTimes = [];
@@ -549,13 +559,28 @@ function resetGyroTracking() {
     lockedAxis = null;
     liveCompleteTimeMs = null;
     lastFitDiagnostics = null;
+    isMonitoringRelease = false;
+    onReleaseDetectedCallback = null;
 }
 
 function handleRawGyroAxes(x, y, z, rawHwTime) {
-    if (!isMeasuring) return;
+    if (!isMeasuring && !isMonitoringRelease) return;
+
+    // Monitor-fase na het aftellen: wacht tot het racket/staaf echt losgelaten wordt
+    if (isMonitoringRelease) {
+        const mag = Math.hypot(x, y, z);
+        if (mag < RELEASE_MOTION_THRESHOLD) return;
+
+        isMonitoringRelease = false;
+        isMeasuring = true;
+        if (typeof onReleaseDetectedCallback === 'function') {
+            const cb = onReleaseDetectedCallback;
+            onReleaseDetectedCallback = null;
+            cb();
+        }
+    }
 
     const perfNow = performance.now();
-    // Sla altijd alle 3 de assen + beide tijdstempels op (geen stapsgewijze klok-integratie!)
     rawGyroSamples.push({
         tRaw: rawHwTime,
         tPerf: perfNow,
@@ -585,7 +610,7 @@ async function startSensors() {
         try {
             gyroscope = new Gyroscope({ frequency: 100 });
             gyroscope.addEventListener('reading', () => {
-                if (!isMeasuring) return;
+                if (!isMeasuring && !isMonitoringRelease) return;
                 handleRawGyroAxes(
                     gyroscope.x || 0,
                     gyroscope.y || 0,
@@ -604,7 +629,7 @@ async function startSensors() {
 
     if ('DeviceMotionEvent' in window) {
         window.addEventListener('devicemotion', (event) => {
-            if (!isMeasuring || !event.rotationRate) return;
+            if ((!isMeasuring && !isMonitoringRelease) || !event.rotationRate) return;
             const degToRad = Math.PI / 180;
             // DeviceMotion mapping: beta = X, gamma = Y, alpha = Z
             const x = (event.rotationRate.beta || 0) * degToRad;
@@ -1431,11 +1456,17 @@ function updateUIState(state) {
             mainActionBtn.classList.add('disabled');
             mainActionBtn.classList.remove('active-measure');
             break;
+        case 'monitoring':
+            mainActionBtn.textContent = "Monitoren...";
+            mainActionBtn.classList.add('disabled');
+            mainActionBtn.classList.remove('active-measure');
+            if (statusMessage) statusMessage.innerText = "Klaar! Laat nu los vanaf aanslag...";
+            break;
         case 'recording':
             mainActionBtn.textContent = `${modeLabel} meten...`;
             mainActionBtn.classList.add('disabled');
             mainActionBtn.classList.remove('active-measure');
-            if (statusMessage) statusMessage.innerText = t('recording');
+            if (statusMessage) statusMessage.innerText = `${t('recording')} (0/${TARGET_CLEAN_CYCLES})`;
             break;
         case 'stopping':
             mainActionBtn.textContent = 'OK';
@@ -1449,9 +1480,9 @@ function updateUIState(state) {
     }
 }
 
-// --- HOOFDMETING WORKFLOW MET 3 SECONDEN AANZWENGELTIJD + DAMPED SINE FIT ---
+// --- HOOFDMETING WORKFLOW: 3s AFTELEN -> MONITOREN -> 10-CYCLI METING ---
 function startMeasurementWorkflow() {
-    if (isMeasuring || mainActionBtn.dataset.state === 'preparing') return;
+    if (isMeasuring || isMonitoringRelease || mainActionBtn.dataset.state === 'preparing') return;
 
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
         DeviceMotionEvent.requestPermission().catch(() => {});
@@ -1472,24 +1503,24 @@ function startMeasurementWorkflow() {
             clearInterval(countdownIntervalId);
 
             resetGyroTracking();
-            isMeasuring = true;
-            updateUIState('recording');
+            isMeasuring = false;
+            isMonitoringRelease = true;
+            updateUIState('monitoring');
 
             let finishHandled = false;
             const finalizeRacketMeasurement = () => {
                 if (finishHandled) return;
                 finishHandled = true;
                 isMeasuring = false;
+                isMonitoringRelease = false;
                 activeFinishCallback = null;
+                onReleaseDetectedCallback = null;
                 clearTimeout(measurementTimeoutId);
 
                 const avgPeriod = computeHighPrecisionPeriod();
                 if (!avgPeriod) {
                     if (statusMessage) statusMessage.innerText = t('errQuiet');
-                    mainActionBtn.textContent = `Start ${currentMode === 'sw' ? 'SW' : 'TWIST'}`;
-                    mainActionBtn.dataset.state = 'ready_to_measure';
-                    mainActionBtn.classList.add('active-measure');
-                    mainActionBtn.classList.remove('disabled');
+                    updateUIState('ready_to_measure');
                     return;
                 }
 
@@ -1500,13 +1531,27 @@ function startMeasurementWorkflow() {
                     return;
                 }
 
-                addMeasurementToGroup(val);
+                // Bewaar de Fit-kwaliteit bij deze meting (blokkeert nooit, markeert wel buitenbeentjes)
+                const fitStatus = (lastFitDiagnostics && lastFitDiagnostics.method === 'LM-Sine' && lastFitDiagnostics.fitResidual !== null)
+                    ? lastFitDiagnostics.fitResidual
+                    : 'failed';
+
+                addMeasurementToGroup(val, fitStatus);
                 updateUIState('stopping');
                 startCountdown();
             };
 
             activeFinishCallback = finalizeRacketMeasurement;
-            measurementTimeoutId = setTimeout(finalizeRacketMeasurement, RECORD_DURATION_SEC * 1000);
+
+            // Zodra loslaten gedetecteerd wordt: start 10-cycli meting en vervang monitor-timeout
+            onReleaseDetectedCallback = () => {
+                clearTimeout(measurementTimeoutId);
+                updateUIState('recording');
+                measurementTimeoutId = setTimeout(finalizeRacketMeasurement, RECORD_DURATION_SEC * 1000);
+            };
+
+            // Veiligheidstimeout als er binnen 10s na het aftellen niet wordt losgelaten
+            measurementTimeoutId = setTimeout(finalizeRacketMeasurement, MONITOR_TIMEOUT_SEC * 1000);
         }
     }, 1000);
 }
@@ -1525,11 +1570,26 @@ function startCountdown() {
     }, 1000);
 }
 
-function addMeasurementToGroup(value) {
-    if (currentMode === 'sw') swMeasurements.push(value);
-    else twistMeasurements.push(value);
+function addMeasurementToGroup(value, fitStatus = null) {
+    const valList = currentMode === 'sw' ? swMeasurements : twistMeasurements;
+    const fitList = currentMode === 'sw' ? swFitHistory : twistFitHistory;
+
+    // Houd beide lijsten altijd gelijk in lengte (ook na laden uit database of handmatige invoer)
+    while (fitList.length < valList.length) fitList.push(null);
+
+    valList.push(value);
+    fitList.push(fitStatus);
     updateMeasurementGroupDisplay();
 }
+
+window.deleteSingleMeasurement = function(index) {
+    const valList = currentMode === 'sw' ? swMeasurements : twistMeasurements;
+    const fitList = currentMode === 'sw' ? swFitHistory : twistFitHistory;
+
+    valList.splice(index, 1);
+    if (index < fitList.length) fitList.splice(index, 1);
+    updateMeasurementGroupDisplay();
+};
 
 function updateMeasurementGroupDisplay() {
     const list = currentMode === 'sw' ? swMeasurements : twistMeasurements;
@@ -1542,7 +1602,14 @@ function updateMeasurementGroupDisplay() {
         if (currentDisplayValue) currentDisplayValue.innerText = '0.0';
         if (measurementList) measurementList.innerHTML = '';
         if (valPeriod) valPeriod.innerText = '-';
-        if (currentMode === 'twist') {
+        if (currentMode === 'sw') {
+            currentCalculatedSW = 0;
+            if (valOverviewSW) valOverviewSW.innerText = '-';
+            if (valIcm) valIcm.innerText = '-';
+            if (valRecoil) valRecoil.innerText = '-';
+        } else {
+            currentCalculatedTwist = 0;
+            if (valOverviewTW) valOverviewTW.innerText = '-';
             if (valIcm) valIcm.innerText = '-';
             if (valRecoil) valRecoil.innerText = '-';
         }
@@ -1566,22 +1633,59 @@ function displayMeasurementsInList(currentMean) {
     if (!measurementList) return;
     measurementList.innerHTML = '';
     const list = currentMode === 'sw' ? swMeasurements : twistMeasurements;
+    const fitList = currentMode === 'sw' ? swFitHistory : twistFitHistory;
     const prefix = currentMode === 'sw' ? 'SW' : 'TW';
+
+    // Bereken mediaan zodat één enkele uitschieter niet de rest van de reeks als buitenbeentje markeert
+    const sorted = [...list].sort((a, b) => a - b);
+    const mid = Math.floor(sorted.length / 2);
+    const medianVal = sorted.length % 2 === 0
+        ? (sorted[mid - 1] + sorted[mid]) / 2.0
+        : sorted[mid];
 
     list.forEach((val, index) => {
         const item = document.createElement('div');
         item.classList.add('measurement-item');
-        const deviation = Math.abs((val - currentMean) / currentMean) * 100;
-        let valueClass = deviation > 5 ? 'outlier' : '';
+
+        const fitVal = fitList[index] !== undefined ? fitList[index] : null;
+        const isBadFit = (fitVal === 'failed') || (typeof fitVal === 'number' && fitVal > FIT_WARNING_THRESHOLD);
+        const isValueOutlier = (list.length >= 3 && Math.abs(val - medianVal) > OUTLIER_SW_DIFF_THRESHOLD) ||
+                               (list.length === 2 && Math.abs(list[0] - list[1]) > 3.0);
+        const isOutlier = isBadFit || isValueOutlier;
+
+        if (isOutlier) {
+            item.style.borderLeft = '3px solid #ff5252';
+            item.style.background = 'rgba(255, 82, 82, 0.12)';
+        }
+
+        let fitBadge = '';
+        if (fitVal === 'failed') {
+            fitBadge = `<span style="font-size:10px; margin-left:6px; color:#ff6b6b;">Geen schone sinus</span>`;
+        } else if (typeof fitVal === 'number') {
+            fitBadge = `<span style="font-size:10px; margin-left:6px; color:${isBadFit ? '#ff6b6b' : 'var(--dark-text-secondary)'};">Fit ${(fitVal * 100).toFixed(1)}%</span>`;
+        }
+
+        const outlierBadge = isOutlier
+            ? `<span style="font-size:10px; margin-left:6px; padding:1px 5px; border-radius:4px; background:rgba(255,82,82,0.22); color:#ff6b6b; font-weight:700;">⚠️ Buitenbeentje</span>`
+            : '';
+
         item.innerHTML = `
-            <span><strong>${prefix}</strong> #${index + 1}</span>
-            <span class="${valueClass}">${val.toFixed(1)} <small style="font-size:10px; color:var(--dark-text-secondary)">kg·cm²</small></span>
+            <span style="display:flex; align-items:center; flex-wrap:wrap;">
+                <strong>${prefix}</strong> #${index + 1}${fitBadge}${outlierBadge}
+            </span>
+            <span style="display:flex; align-items:center; gap:8px;">
+                <span class="${isOutlier ? 'outlier' : ''}" style="${isOutlier ? 'color:#ff6b6b; font-weight:700;' : ''}">
+                    ${val.toFixed(1)} <small style="font-size:10px; color:var(--dark-text-secondary)">kg·cm²</small>
+                </span>
+                <button type="button" onclick="deleteSingleMeasurement(${index})" title="Verwijder meting"
+                    style="background:rgba(255,255,255,0.08); border:none; color:var(--dark-text-secondary); width:24px; height:24px; border-radius:6px; font-size:15px; line-height:1; cursor:pointer; display:inline-flex; align-items:center; justify-content:center;">&times;</button>
+            </span>
         `;
         measurementList.appendChild(item);
     });
 }
 
-// --- 2-STAVEN KALIBRATIE MET TELEFOON (STAAF 1 & STAAF 2) ---
+// --- 2-STAVEN KALIBRATIE MET TELEFOON (STAAF 1 & STAAF 2: 3s -> MONITOREN -> 10 CYCLI) ---
 function computeSingleRodInertia(massG, rawLength, rawOffset) {
     const L_m = rawLength > 100 ? rawLength / 1000.0 : rawLength / 100.0;
     const d_m = (rawLength > 100 || rawOffset > 40) ? rawOffset / 1000.0 : rawOffset / 100.0;
@@ -1590,14 +1694,14 @@ function computeSingleRodInertia(massG, rawLength, rawOffset) {
 }
 
 function startRodCalibrationMeasurement(rodNumber, btnElement) {
-    if (isMeasuring) return;
+    if (isMeasuring || isMonitoringRelease) return;
 
     if (typeof DeviceMotionEvent !== 'undefined' && typeof DeviceMotionEvent.requestPermission === 'function') {
         DeviceMotionEvent.requestPermission().catch(() => {});
     }
 
     const originalText = rodNumber === 1 ? t('calT1Btn') : t('calT2Btn');
-    const calRecordSec = 6.5;
+    const calRecordSec = 12.0;
     let prep = Math.ceil(PREP_DURATION_SEC);
     btnElement.disabled = true;
     btnElement.style.backgroundColor = "var(--brand-green)";
@@ -1610,12 +1714,13 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
             btnElement.innerText = `${t('prepText')} ${prep}s...`;
         } else {
             clearInterval(prepInterval);
-            btnElement.style.backgroundColor = "var(--brand-navy-dark)";
-            btnElement.style.color = "#fff";
-            btnElement.innerText = `${t('recording')} (5 cycli)`;
+            btnElement.style.backgroundColor = "var(--brand-green)";
+            btnElement.style.color = "var(--brand-navy-dark)";
+            btnElement.innerText = "Monitoren... Laat nu los!";
 
             resetGyroTracking();
-            isMeasuring = true;
+            isMeasuring = false;
+            isMonitoringRelease = true;
 
             let calFinishHandled = false;
             let calTimeoutId = null;
@@ -1635,7 +1740,9 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                 if (calFinishHandled) return;
                 calFinishHandled = true;
                 isMeasuring = false;
+                isMonitoringRelease = false;
                 activeFinishCallback = null;
+                onReleaseDetectedCallback = null;
                 clearTimeout(calTimeoutId);
                 btnElement.disabled = false;
 
@@ -1645,7 +1752,6 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                     return;
                 }
 
-                // Fix v6.3: Strenge kwaliteitskeuring zodat een mislukte slag het gemiddelde niet verpest
                 const hasCleanFit = lastFitDiagnostics &&
                                     lastFitDiagnostics.method === 'LM-Sine' &&
                                     lastFitDiagnostics.fitResidual !== null &&
@@ -1698,7 +1804,16 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
             };
 
             activeFinishCallback = finalizeRodMeasurement;
-            calTimeoutId = setTimeout(finalizeRodMeasurement, calRecordSec * 1000);
+
+            onReleaseDetectedCallback = () => {
+                clearTimeout(calTimeoutId);
+                btnElement.style.backgroundColor = "var(--brand-navy-dark)";
+                btnElement.style.color = "#fff";
+                btnElement.innerText = `${t('recording')} (${TARGET_CLEAN_CYCLES} cycli)`;
+                calTimeoutId = setTimeout(finalizeRodMeasurement, calRecordSec * 1000);
+            };
+
+            calTimeoutId = setTimeout(finalizeRodMeasurement, MONITOR_TIMEOUT_SEC * 1000);
         }
     }, 1000);
 }
@@ -2356,14 +2471,16 @@ document.addEventListener('DOMContentLoaded', () => {
         addMeasurementBtn.addEventListener('click', () => {
             const currentList = currentMode === 'sw' ? swMeasurements : twistMeasurements;
             if (currentList.length > 0) {
-                if (!confirm(t('confirmNew'))) return; 
+                if (!confirm(t('confirmNew'))) return;
             }
 
             if (currentMode === 'sw') {
                 swMeasurements = [];
+                swFitHistory = [];
                 valOverviewSW.innerText = '-';
             } else {
                 twistMeasurements = [];
+                twistFitHistory = [];
                 valOverviewTW.innerText = '-';
             }
             updateMeasurementGroupDisplay();
