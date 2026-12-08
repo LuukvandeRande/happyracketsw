@@ -7,14 +7,14 @@ const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
 const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket tegen vaste aanslag te houden
 const MONITOR_TIMEOUT_SEC = 10.0;     // Max wachttijd na aftellen tot daadwerkelijk loslaten
-const RECORD_DURATION_SEC = 12.0;     // Max opnameduur na loslaten (stopt eerder zodra 10 schone cycli binnen zijn)
+const RECORD_DURATION_SEC = 8.0;      // Max opnameduur na loslaten (stopt eerder zodra 6 schone cycli binnen zijn)
 const WAIT_DURATION_SEC = 2.5;        // Korte rusttijd na meting
 
 // --- v6.5 Gyroscoop Signaalverwerking Constanten ---
 const PEAK_THRESHOLD = 0.25;          // Hysteresis drempelwaarde (rad/s) tegen stilstand-ruis
 const RELEASE_MOTION_THRESHOLD = 0.45;// Drempel (rad/s) waarop het monitoren overschakelt naar meten
 const SETTLING_CROSSINGS_TO_SKIP = 2; // Sla de eerste 2 nuldoorgangen (1 volledige cyclus) over na loslaten
-const TARGET_CLEAN_CYCLES = 10;       // Meet 10 schone volledige cycli na de inslingercyclus
+const TARGET_CLEAN_CYCLES = 6;        // Meet 6 schone volledige cycli (optimaal vóór sterke uitdemping)
 const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 21 nuldoorgangen = 10 volledige periodes
 const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster voor initiële OLS nuldoorgangsschatting
 const POST_CROSSING_BUFFER_MS = 60.0; // Extra opnamebuffer na laatste nuldoorgang
@@ -1256,9 +1256,36 @@ function computeHighPrecisionPeriod() {
         skipCount = 1;
     }
 
-    const windowedCrossings = refinedCrossings.slice(skipCount, skipCount + TARGET_CLEAN_CROSSINGS);
+    let windowedCrossings = refinedCrossings.slice(skipCount, skipCount + TARGET_CLEAN_CROSSINGS);
     if (windowedCrossings.length < 3) {
         return computeFallbackPeriodV5();
+    }
+
+    // Fix v6.6: Knip sterk uitgedempte eindcycli af (< 35% van startpiek), met behoud van minimaal 4 schone cycli
+    if (windowedCrossings.length > 9) {
+        const halfPeaks = [];
+        for (let m = 0; m < windowedCrossings.length - 1; m++) {
+            const tA = windowedCrossings[m].time;
+            const tB = windowedCrossings[m + 1].time;
+            let peak = 0;
+            for (let i = 0; i < cleanSamples.length; i++) {
+                const st = cleanSamples[i].t;
+                if (st >= tA && st <= tB) {
+                    const aw = Math.abs(cleanSamples[i].omega);
+                    if (aw > peak) peak = aw;
+                }
+            }
+            halfPeaks.push(peak);
+        }
+        const refPeak = Math.max(halfPeaks[0] || 0, halfPeaks[1] || 0);
+        if (refPeak > PEAK_THRESHOLD) {
+            for (let m = 8; m < halfPeaks.length; m++) {
+                if (halfPeaks[m] < refPeak * 0.35) {
+                    windowedCrossings = windowedCrossings.slice(0, m + 1);
+                    break;
+                }
+            }
+        }
     }
 
     const cleanRising = [];
@@ -1701,7 +1728,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
     }
 
     const originalText = rodNumber === 1 ? t('calT1Btn') : t('calT2Btn');
-    const calRecordSec = 12.0;
+    const calRecordSec = RECORD_DURATION_SEC;
     let prep = Math.ceil(PREP_DURATION_SEC);
     btnElement.disabled = true;
     btnElement.style.backgroundColor = "var(--brand-green)";
