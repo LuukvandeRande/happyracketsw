@@ -1,8 +1,8 @@
-// script.js (v6.5 - 10-Cycle Fit, Post-Countdown Monitor & Outlier Marking)
+// script.js (v6.7 - 6-cycli fit, uitslagcorrectie, korte twistweight-periodes)
 
 // --- Machine Geometrie & Fysica Constanten ---
 const MACHINE_AXIS_CM = 9.05;  // 90.5 mm buttcap tot rotatie-as
-const MACHINE_AXIS_MM = 90.5;
+const ROD_SEAT_MM = 17.5;      // Staafgat begint 17.5 mm vóór de rotatie-as (racketzijde, CAD v4)
 const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
 const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket tegen vaste aanslag te houden
@@ -15,10 +15,19 @@ const PEAK_THRESHOLD = 0.25;          // Hysteresis drempelwaarde (rad/s) tegen 
 const RELEASE_MOTION_THRESHOLD = 0.45;// Drempel (rad/s) waarop het monitoren overschakelt naar meten
 const SETTLING_CROSSINGS_TO_SKIP = 2; // Sla de eerste 2 nuldoorgangen (1 volledige cyclus) over na loslaten
 const TARGET_CLEAN_CYCLES = 6;        // Meet 6 schone volledige cycli (optimaal vóór sterke uitdemping)
-const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 21 nuldoorgangen = 10 volledige periodes
+const TARGET_CLEAN_CROSSINGS = TARGET_CLEAN_CYCLES * 2 + 1; // 13 nuldoorgangen = 6 volledige periodes
 const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster voor initiële OLS nuldoorgangsschatting
 const POST_CROSSING_BUFFER_MS = 60.0; // Extra opnamebuffer na laatste nuldoorgang
 const ENABLE_DAMPING_CORRECTION = true; // Analytische omrekening van gedempte naar ongedempte periode T_0
+
+// Kortste toegestane periode: twistweight zit bij κ ≈ 2.8 rond 0.14-0.18 s
+const MIN_PERIOD_SEC = 0.12;
+const MAX_PERIOD_SEC = 3.0;
+
+// Uitslagcorrectie: de trekveren staan haaks op de arm, waardoor de machine bij grotere uitslag
+// iets slapper wordt: koppel ≈ κ·θ·(1 - SPRING_SOFTENING·θ²). De periode wordt omgerekend naar uitslag 0.
+// Waarde volgt uit de veergeometrie in CAD v4 (arm 29 mm, veer 42 mm + 7 mm voorspanning).
+const SPRING_SOFTENING = 0.61;        // 1/rad²
 
 // Drempels voor buitenbeentje-markering in de meetlijst
 const FIT_WARNING_THRESHOLD = 0.025;  // Markeer als buitenbeentje bij Fit > 2.5%
@@ -43,6 +52,14 @@ if (Math.abs(savedKappaStorage - 1.471) < 0.001) {
 
 let KAPPA = savedKappaStorage;
 let I_0 = parseNumInput(localStorage.getItem('cal_i0'), DEFAULT_I0);
+// De correctie mag alleen aan als κ en I₀ ook met gecorrigeerde periodes zijn bepaald.
+// Een kalibratie van vóór v6.7 blijft daardoor dezelfde SW geven tot er opnieuw gekalibreerd is.
+let calAmpCorrected = localStorage.getItem('cal_amp_corrected') === '1';
+
+function markCalibrationAmpCorrected() {
+    calAmpCorrected = true;
+    localStorage.setItem('cal_amp_corrected', '1');
+}
 
 // Opgeslagen instellingen Staaf 1 (standaard: 159.1g, 500mm, 159.5mm offset)
 let savedRod1Mass = parseNumInput(localStorage.getItem('cal_rod1_mass'), 159.1);
@@ -100,11 +117,13 @@ const translations = {
         calStep1: "STAAF 1 (ALUMINIUM STAAF)",
         calStep2: "STAAF 2 (TWEEDE / RVS STAAF)",
         rodLengthLabel: "Lengte (mm)",
+        ampCorrOn: "uitslagcorrectie aan",
+        ampCorrOff: "uitslagcorrectie uit (kalibreer opnieuw)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Staven Kalibratie (berekent κ én I₀):",
         rodMass: "<strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.",
         rodLength: "<strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm en 404 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. Bij plaatsing tegen de 90.5 mm buttcap-aanslag is dit: <code>(Lengte / 2) - 90.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.",
         calT1Label: "Gemeten Periode Staaf 1 (T₁)",
         calT1Btn: "Meet Staaf 1 (via Telefoon)",
         calT2Label: "Gemeten Periode Staaf 2 (T₂)",
@@ -186,11 +205,13 @@ const translations = {
         calStep1: "ROD 1 (ALUMINUM ROD)",
         calStep2: "ROD 2 (SECOND / STEEL ROD)",
         rodLengthLabel: "Length (mm)",
+        ampCorrOn: "amplitude correction on",
+        ampCorrOff: "amplitude correction off (recalibrate)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Rod Calibration (calculates κ and I₀):",
         rodMass: "<strong>Mass (g):</strong> Exact weight of the rod on a scale.",
         rodLength: "<strong>Length (mm):</strong> Total length of the rod (e.g., 500 mm and 404 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Distance from rod center to pivot axis. Against the 90.5 mm buttcap stop: <code>(Length / 2) - 90.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Distance from rod center to pivot axis. In the rod hole, which starts 17.5 mm in front of the axis: <code>(Length / 2) + 17.5 mm</code>.",
         calT1Label: "Measured Period Rod 1 (T₁)",
         calT1Btn: "Measure Rod 1 (with Phone)",
         calT2Label: "Measured Period Rod 2 (T₂)",
@@ -272,11 +293,13 @@ const translations = {
         calStep1: "STAB 1 (ALUMINIUMSTAB)",
         calStep2: "STAB 2 (ZWEITER / EDELSTAHLSTAB)",
         rodLengthLabel: "Länge (mm)",
+        ampCorrOn: "Amplitudenkorrektur an",
+        ampCorrOff: "Amplitudenkorrektur aus (neu kalibrieren)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Stab-Kalibrierung (berechnet κ und I₀):",
         rodMass: "<strong>Masse (g):</strong> Exaktes Gewicht des Stabs auf der Waage.",
         rodLength: "<strong>Länge (mm):</strong> Gesamtlänge des Stabs (z.B. 500 mm und 404 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Abstand von Stabmitte zur Rotationsachse. Am 90.5 mm Anschlag: <code>(Länge / 2) - 90.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Abstand von Stabmitte zur Rotationsachse. Im Stabloch, das 17.5 mm vor der Achse beginnt: <code>(Länge / 2) + 17.5 mm</code>.",
         calT1Label: "Gemessene Periode Stab 1 (T₁)",
         calT1Btn: "Messe Stab 1 (mit Handy)",
         calT2Label: "Gemessene Periode Stab 2 (T₂)",
@@ -492,7 +515,7 @@ const rodInfoBox = document.getElementById('rodInfoBox');
 
 function updateSettingsCalDisplay() {
     if (settingsActiveCal) {
-        settingsActiveCal.innerText = `κ = ${KAPPA.toFixed(4)} | I₀ = ${I_0.toFixed(5)}`;
+        settingsActiveCal.innerText = `κ = ${KAPPA.toFixed(4)} | I₀ = ${I_0.toFixed(5)} | ${t(calAmpCorrected ? 'ampCorrOn' : 'ampCorrOff')}`;
     }
 }
 
@@ -692,7 +715,7 @@ function recordZeroCrossing(crossTime, direction) {
         const halfPeriodSec = (crossTime - lastZeroCrossTime) / 1000.0;
         const fullPeriodSec = halfPeriodSec * 2.0;
 
-        if (fullPeriodSec >= 0.18 && fullPeriodSec <= 3.00) {
+        if (fullPeriodSec >= MIN_PERIOD_SEC && fullPeriodSec <= MAX_PERIOD_SEC) {
             halfPeriodReadings.push(fullPeriodSec);
         }
     }
@@ -835,7 +858,7 @@ function detectRoughCrossings(samples, threshold) {
                 if (armed === 1 && wPrev > 0 && w <= 0) {
                     const frac = wPrev / (wPrev - w);
                     const tCross = tPrev + frac * (tNow - tPrev);
-                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== -1)) {
+                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= MIN_PERIOD_SEC * 400.0 && lastDir !== -1)) {
                         crossings.push({ approxTime: tCross, idx: i, direction: -1 });
                         lastCrossTime = tCross;
                         lastDir = -1;
@@ -844,7 +867,7 @@ function detectRoughCrossings(samples, threshold) {
                 } else if (armed === -1 && wPrev < 0 && w >= 0) {
                     const frac = Math.abs(wPrev) / (Math.abs(wPrev) + w);
                     const tCross = tPrev + frac * (tNow - tPrev);
-                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= 70.0 && lastDir !== 1)) {
+                    if (lastCrossTime === null || ((tCross - lastCrossTime) >= MIN_PERIOD_SEC * 400.0 && lastDir !== 1)) {
                         crossings.push({ approxTime: tCross, idx: i, direction: 1 });
                         lastCrossTime = tCross;
                         lastDir = 1;
@@ -911,7 +934,7 @@ function computeOLSSlopePeriodSec(crossTimesMs) {
     }
     const sortedInt = [...intervals].sort((a, b) => a - b);
     const medianInt = sortedInt[Math.floor(sortedInt.length / 2)];
-    if (medianInt < 180 || medianInt > 3000) return null;
+    if (medianInt < MIN_PERIOD_SEC * 1000 || medianInt > MAX_PERIOD_SEC * 1000) return null;
 
     const cleanPts = [{ k: 0, t: crossTimesMs[0] }];
     let currentK = 0;
@@ -1090,7 +1113,7 @@ function fitDampedSineLM(samples, initPeriodSec) {
         const alpha2 = Math.max(0.0, Math.min(3.0, alpha + delta[3]));
         const c2 = c + delta[4];
 
-        if (w2 <= 1.5 || w2 >= 40.0) {
+        if (w2 <= 1.5 || w2 >= 2.0 * Math.PI / MIN_PERIOD_SEC) {
             lambda = Math.min(1e6, lambda * 10.0);
             continue;
         }
@@ -1116,7 +1139,7 @@ function fitDampedSineLM(samples, initPeriodSec) {
     const w0 = ENABLE_DAMPING_CORRECTION ? Math.sqrt(w * w + alpha * alpha) : w;
     const periodSec = (2.0 * Math.PI) / w0;
 
-    if (periodSec < 0.18 || periodSec > 3.0) return null;
+    if (periodSec < MIN_PERIOD_SEC || periodSec > MAX_PERIOD_SEC) return null;
     if (Math.abs(periodSec - initPeriodSec) / initPeriodSec > 0.08) return null;
     if (fitResidual > 0.35) return null;
 
@@ -1128,12 +1151,12 @@ function computeFallbackPeriodV5() {
 
     for (let i = 1; i < risingCrossTimes.length; i++) {
         const p = (risingCrossTimes[i] - risingCrossTimes[i - 1]) / 1000.0;
-        if (p >= 0.18 && p <= 3.00) fullCyclePeriods.push(p);
+        if (p >= MIN_PERIOD_SEC && p <= MAX_PERIOD_SEC) fullCyclePeriods.push(p);
     }
 
     for (let i = 1; i < fallingCrossTimes.length; i++) {
         const p = (fallingCrossTimes[i] - fallingCrossTimes[i - 1]) / 1000.0;
-        if (p >= 0.18 && p <= 3.00) fullCyclePeriods.push(p);
+        if (p >= MIN_PERIOD_SEC && p <= MAX_PERIOD_SEC) fullCyclePeriods.push(p);
     }
 
     const sourceReadings = fullCyclePeriods.length >= 2 ? fullCyclePeriods : halfPeriodReadings;
@@ -1155,15 +1178,33 @@ function computeRobustMedianPeriodSec(risingMs, fallingMs) {
     const diffs = [];
     for (let i = 1; i < risingMs.length; i++) {
         const d = (risingMs[i] - risingMs[i - 1]) / 1000.0;
-        if (d >= 0.18 && d <= 3.0) diffs.push(d);
+        if (d >= MIN_PERIOD_SEC && d <= MAX_PERIOD_SEC) diffs.push(d);
     }
     for (let i = 1; i < fallingMs.length; i++) {
         const d = (fallingMs[i] - fallingMs[i - 1]) / 1000.0;
-        if (d >= 0.18 && d <= 3.0) diffs.push(d);
+        if (d >= MIN_PERIOD_SEC && d <= MAX_PERIOD_SEC) diffs.push(d);
     }
     if (diffs.length === 0) return null;
     diffs.sort((a, b) => a - b);
     return diffs[Math.floor(diffs.length / 2)];
+}
+
+// Uitslag uit de gyro: bij een sinus is de uitslag (rad) gelijk aan de hoeksnelheid gedeeld door ω.
+// meanSqAmpRad2 is het gemiddelde van uitslag² over precies de samples die de fit gebruikt.
+function computeSwingAmplitude(fitSamples, peakOmega, periodSec) {
+    const w = 2.0 * Math.PI / periodSec;
+    let sumSq = 0;
+    for (const s of fitSamples) sumSq += s.omega * s.omega;
+    return {
+        meanSqAmpRad2: 2.0 * sumSq / fitSamples.length / (w * w),
+        startAmpDeg: (peakOmega / w) * 180.0 / Math.PI
+    };
+}
+
+// Rekent de gemeten periode om naar uitslag 0: T ≈ T₀·(1 + (3/8)·SPRING_SOFTENING·A²)
+function correctPeriodForAmplitude(periodSec) {
+    if (!periodSec || !lastFitDiagnostics || !lastFitDiagnostics.meanSqAmpRad2) return periodSec;
+    return periodSec / (1.0 + 0.375 * SPRING_SOFTENING * lastFitDiagnostics.meanSqAmpRad2);
 }
 
 function computeHighPrecisionPeriod() {
@@ -1313,7 +1354,7 @@ function computeHighPrecisionPeriod() {
         initPeriodSec = (estHalfPeriodMs * 2.0) / 1000.0;
     }
 
-    if (!initPeriodSec || initPeriodSec < 0.18 || initPeriodSec > 3.0) {
+    if (!initPeriodSec || initPeriodSec < MIN_PERIOD_SEC || initPeriodSec > MAX_PERIOD_SEC) {
         return computeFallbackPeriodV5();
     }
 
@@ -1339,7 +1380,7 @@ function computeHighPrecisionPeriod() {
     if (!bestFit || bestFit.fitResidual > 0.05) {
         for (const div of [2, 3, 4, 0.5]) {
             const cand = initPeriodSec / div;
-            if (cand >= 0.18 && cand <= 3.0) {
+            if (cand >= MIN_PERIOD_SEC && cand <= MAX_PERIOD_SEC) {
                 const fit = fitDampedSineLM(fitSamples, cand);
                 if (fit && (!bestFit || fit.fitResidual < bestFit.fitResidual)) {
                     bestFit = fit;
@@ -1353,7 +1394,8 @@ function computeHighPrecisionPeriod() {
             fitResidual: bestFit.fitResidual,
             sampleRateHz: sampleRateHz,
             cyclesUsed: cyclesUsed,
-            method: 'LM-Sine'
+            method: 'LM-Sine',
+            ...computeSwingAmplitude(fitSamples, maxAbsW, bestFit.periodSec)
         };
         return bestFit.periodSec;
     }
@@ -1373,7 +1415,8 @@ function calculateRacketMetrics(period) {
     if (valPeriod) {
         if (lastFitDiagnostics && lastFitDiagnostics.fitResidual !== null) {
             const fitPct = (lastFitDiagnostics.fitResidual * 100).toFixed(1);
-            valPeriod.innerText = `${period.toFixed(4)}s (Fit ${fitPct}%)`;
+            const ampTxt = lastFitDiagnostics.startAmpDeg ? ` · ${lastFitDiagnostics.startAmpDeg.toFixed(1)}°` : '';
+            valPeriod.innerText = `${period.toFixed(4)}s (Fit ${fitPct}%${ampTxt})`;
         } else {
             valPeriod.innerText = `${period.toFixed(4)}s`;
         }
@@ -1544,7 +1587,8 @@ function startMeasurementWorkflow() {
                 onReleaseDetectedCallback = null;
                 clearTimeout(measurementTimeoutId);
 
-                const avgPeriod = computeHighPrecisionPeriod();
+                const rawPeriod = computeHighPrecisionPeriod();
+                const avgPeriod = calAmpCorrected ? correctPeriodForAmplitude(rawPeriod) : rawPeriod;
                 if (!avgPeriod) {
                     if (statusMessage) statusMessage.innerText = t('errQuiet');
                     updateUIState('ready_to_measure');
@@ -1773,7 +1817,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                 clearTimeout(calTimeoutId);
                 btnElement.disabled = false;
 
-                const avgPeriod = computeHighPrecisionPeriod();
+                const avgPeriod = correctPeriodForAmplitude(computeHighPrecisionPeriod());
                 if (!avgPeriod) {
                     rejectCalSwing(t('errQuiet'));
                     return;
@@ -1826,6 +1870,7 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
                     I_0 = result.i0;
                     localStorage.setItem('cal_kappa', KAPPA);
                     localStorage.setItem('cal_i0', I_0);
+                    markCalibrationAmpCorrected();
                     updateSettingsCalDisplay();
                 }
             };
@@ -2693,7 +2738,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnAutoOffset1) {
         btnAutoOffset1.addEventListener('click', () => {
             const len = parseNumInput(calRod1Length.value, 500);
-            calRod1Offset.value = Math.abs((len / 2.0) - MACHINE_AXIS_MM).toFixed(1);
+            calRod1Offset.value = ((len / 2.0) + ROD_SEAT_MM).toFixed(1);
             saveRodInputsToStorage();
             processCalibrationCalculations();
         });
@@ -2702,7 +2747,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnAutoOffset2) {
         btnAutoOffset2.addEventListener('click', () => {
             const len = parseNumInput(calRod2Length.value, 404);
-            calRod2Offset.value = Math.abs((len / 2.0) - MACHINE_AXIS_MM).toFixed(1);
+            calRod2Offset.value = ((len / 2.0) + ROD_SEAT_MM).toFixed(1);
             saveRodInputsToStorage();
             processCalibrationCalculations();
         });
@@ -2773,6 +2818,8 @@ document.addEventListener('DOMContentLoaded', () => {
                 I_0 = parseNumInput(calInputI0.value, DEFAULT_I0);
                 localStorage.setItem('cal_i0', I_0);
             }
+            // κ in het invoerveld komt uit gecorrigeerde periodes zodra er een staaf gemeten is
+            if (tempT1 || tempT2) markCalibrationAmpCorrected();
             updateSettingsCalDisplay();
             if (calStatusHint) {
                 calStatusHint.innerText = `✅ Actief en opgeslagen: κ = ${KAPPA.toFixed(4)} Nm/rad | I₀ = ${I_0.toFixed(5)} kg·m²`;

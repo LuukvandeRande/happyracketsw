@@ -4,12 +4,12 @@
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>HappyRacket Tuning Pro</title>
-    <link rel="stylesheet" href="styles.css?v=6.6" />
+    <link rel="stylesheet" href="styles.css?v=6.7" />
     <link rel="manifest" href="manifest.json">
     <meta name="theme-color" content="#262E44">
     <script>
       if ('serviceWorker' in navigator) {
-        navigator.serviceWorker.register('sw.js?v=6.6');
+        navigator.serviceWorker.register('sw.js?v=6.7');
       }
     </script>
 </head>
@@ -20,7 +20,7 @@
             <div class="brand-container">
                 <img src="logo.png" alt="HappyRacket Logo" class="header-logo">
                 <span class="brand-title">HappyRacket</span>
-                <span style="font-size: 12px; color: var(--brand-teal); font-weight: 800; margin-top: 4px; margin-left: 4px;">v6.6</span>
+                <span style="font-size: 12px; color: var(--brand-teal); font-weight: 800; margin-top: 4px; margin-left: 4px;">v6.7</span>
             </div>
         </div>
 
@@ -164,7 +164,7 @@
                     <ul>
                         <li data-i18n="rodMass"><strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.</li>
                         <li data-i18n="rodLength"><strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm en 404 mm).</li>
-                        <li data-i18n="rodOffset"><strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. Bij plaatsing tegen de 90.5 mm buttcap-aanslag is dit: <code>(Lengte / 2) - 90.5 mm</code>.</li>
+                        <li data-i18n="rodOffset"><strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.</li>
                     </ul>
                 </div>
 
@@ -172,7 +172,7 @@
                 <div class="calibration-section">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <h2 class="section-title" style="margin: 0;" data-i18n="calStep1">STAAF 1 (ALUMINIUM STAAF)</h2>
-                        <button type="button" id="btnAutoOffset1" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (90.5mm)</button>
+                        <button type="button" id="btnAutoOffset1" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (+17.5mm)</button>
                     </div>
 
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
@@ -208,7 +208,7 @@
                 <div class="calibration-section">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <h2 class="section-title" style="margin: 0;" data-i18n="calStep2">STAAF 2 (TWEEDE / RVS STAAF)</h2>
-                        <button type="button" id="btnAutoOffset2" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (90.5mm)</button>
+                        <button type="button" id="btnAutoOffset2" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (+17.5mm)</button>
                     </div>
 
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
@@ -297,7 +297,7 @@
                 </div>
                 
                 <div class="settings-group" style="padding: 8px; border: none; background: transparent;">
-                    <p style="margin:0; font-size:11px; color:var(--dark-text-secondary); text-align:center;">App Versie: <strong style="color:var(--brand-green);">v6.6</strong></p>
+                    <p style="margin:0; font-size:11px; color:var(--dark-text-secondary); text-align:center;">App Versie: <strong style="color:var(--brand-green);">v6.7</strong></p>
                 </div>
             </div>
         </div>
@@ -446,6 +446,6 @@
         </nav>
     </div>
 
-    <script src="script.js?v=6.6"></script>
+    <script src="script.js?v=6.7"></script>
 </body>
 </html>
