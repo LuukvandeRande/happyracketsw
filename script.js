@@ -23,8 +23,9 @@ const ZERO_CROSS_WINDOW_MS = 30.0;    // +/- 30 ms venster voor initiële OLS nu
 const POST_CROSSING_BUFFER_MS = 60.0; // Extra opnamebuffer na laatste nuldoorgang
 const ENABLE_DAMPING_CORRECTION = true; // Analytische omrekening van gedempte naar ongedempte periode T_0
 
-// Kortste toegestane periode: twistweight zit bij κ ≈ 2.8 rond 0.14-0.18 s
-const MIN_PERIOD_SEC = 0.12;
+// Kortste toegestane periode: twistweight zit bij κ ≈ 2.8 rond 0.14-0.18 s,
+// de lege houder met telefoon (controle van I₀) rond 0.07-0.11 s
+const MIN_PERIOD_SEC = 0.065;
 const MAX_PERIOD_SEC = 3.0;
 
 // Uitslagcorrectie: de trekveren staan haaks op de arm, waardoor de machine bij grotere uitslag
