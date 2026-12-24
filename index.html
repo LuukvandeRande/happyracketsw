@@ -163,7 +163,7 @@
                     <p><strong data-i18n="rodInfo">2-Staven Kalibratie (berekent κ én I₀):</strong></p>
                     <ul>
                         <li data-i18n="rodMass"><strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.</li>
-                        <li data-i18n="rodLength"><strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm en 404 mm).</li>
+                        <li data-i18n="rodLength"><strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm).</li>
                         <li data-i18n="rodOffset"><strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.</li>
                     </ul>
                 </div>
@@ -178,7 +178,7 @@
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="mass">Massa (g)</label>
-                            <input type="number" id="calRod1Mass" value="159.1" step="0.1" class="dark-input">
+                            <input type="number" id="calRod1Mass" value="159" step="0.1" class="dark-input">
                         </div>
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="rodLengthLabel">Lengte (mm)</label>
@@ -186,7 +186,7 @@
                         </div>
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="rodOffsetLabel">Offset (mm)</label>
-                            <input type="number" id="calRod1Offset" value="159.5" step="0.1" class="dark-input">
+                            <input type="number" id="calRod1Offset" value="267.5" step="0.1" class="dark-input">
                         </div>
                     </div>
 
@@ -214,15 +214,15 @@
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="mass">Massa (g)</label>
-                            <input type="number" id="calRod2Mass" value="158.97" step="0.01" class="dark-input">
+                            <input type="number" id="calRod2Mass" value="448.7" step="0.01" class="dark-input">
                         </div>
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="rodLengthLabel">Lengte (mm)</label>
-                            <input type="number" id="calRod2Length" value="404" step="1" class="dark-input">
+                            <input type="number" id="calRod2Length" value="500" step="1" class="dark-input">
                         </div>
                         <div style="flex: 1; text-align: left;">
                             <label style="font-size: 11px; color: var(--dark-text-secondary);" data-i18n="rodOffsetLabel">Offset (mm)</label>
-                            <input type="number" id="calRod2Offset" value="111.5" step="0.1" class="dark-input">
+                            <input type="number" id="calRod2Offset" value="267.5" step="0.1" class="dark-input">
                         </div>
                     </div>
 
@@ -250,7 +250,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
                         <span style="font-size: 13px;">Veerstijfheid (κ):</span>
                         <div style="display: flex; align-items: center; gap: 6px;">
-                            <input type="number" id="calInputKappa" value="1.8525" step="0.0001" class="dark-input" style="width: 100px; padding: 4px 6px; font-size: 12px; text-align: right; color: var(--brand-green); font-weight:bold;">
+                            <input type="number" id="calInputKappa" value="2.7877" step="0.0001" class="dark-input" style="width: 100px; padding: 4px 6px; font-size: 12px; text-align: right; color: var(--brand-green); font-weight:bold;">
                             <span style="font-size: 12px; color: var(--dark-text-secondary);">Nm/rad</span>
                         </div>
                     </div>
@@ -258,7 +258,7 @@
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-top: 8px;">
                         <span style="font-size: 13px;">Eigen traagheid klem (I₀):</span>
                         <div style="display: flex; align-items: center; gap: 6px;">
-                            <input type="number" id="calInputI0" value="0.00042" step="0.00001" class="dark-input" style="width: 100px; padding: 4px 6px; font-size: 12px; text-align: right; color: var(--brand-green); font-weight:bold;">
+                            <input type="number" id="calInputI0" value="0.00038" step="0.00001" class="dark-input" style="width: 100px; padding: 4px 6px; font-size: 12px; text-align: right; color: var(--brand-green); font-weight:bold;">
                             <span style="font-size: 12px; color: var(--dark-text-secondary);">kg·m²</span>
                         </div>
                     </div>
@@ -291,9 +291,13 @@
                 </div>
 
                 <div class="settings-group">
-                    <p>Machine Axis: <span class="setting-value">90.5 mm buttcap</span></p>
+                    <p data-i18n="holderLabel">Rackethouder</p>
+                    <select id="holderSelect" class="dark-input" style="margin-bottom:8px;">
+                        <option value="90.5" data-i18n="holderV4">Huidige houder (as op 90,5 mm)</option>
+                        <option value="100" data-i18n="holderV5">Nieuwe houder (as op 100,0 mm)</option>
+                    </select>
                     <p>Standard Ref-Axis: <span class="setting-value">100.0 mm (10 cm)</span></p>
-                    <p>Actieve κ / I₀: <span id="settingsActiveCal" class="setting-value">1.8525 / 0.00042</span></p>
+                    <p>Actieve κ / I₀: <span id="settingsActiveCal" class="setting-value">2.7877 / 0.00038</span></p>
                 </div>
                 
                 <div class="settings-group" style="padding: 8px; border: none; background: transparent;">

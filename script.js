@@ -1,7 +1,10 @@
 // script.js (v6.7 - 6-cycli fit, uitslagcorrectie, korte twistweight-periodes)
 
 // --- Machine Geometrie & Fysica Constanten ---
-const MACHINE_AXIS_CM = 9.05;  // 90.5 mm buttcap tot rotatie-as
+// Afstand buttcap-aanslag tot rotatie-as hangt af van de gemonteerde rackethouder (instelbaar in Settings)
+const HOLDER_AXIS_MM = [90.5, 100.0]; // houder v4, houder v5
+let machineAxisMm = parseFloat(localStorage.getItem('machine_axis_mm'));
+if (!HOLDER_AXIS_MM.includes(machineAxisMm)) machineAxisMm = HOLDER_AXIS_MM[0];
 const ROD_SEAT_MM = 17.5;      // Staafgat begint 17.5 mm vóór de rotatie-as (racketzijde, CAD v4)
 const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
@@ -33,9 +36,9 @@ const SPRING_SOFTENING = 0.61;        // 1/rad²
 const FIT_WARNING_THRESHOLD = 0.025;  // Markeer als buitenbeentje bij Fit > 2.5%
 const OUTLIER_SW_DIFF_THRESHOLD = 1.5;// Markeer als buitenbeentje bij > 1.5 kg·cm² afwijking t.o.v. mediaan
 
-// Standaard gekalibreerde machinewaarden (1.8525 Nm/rad en 0.00042 kg·m²)
-const DEFAULT_KAPPA = 1.8525;
-const DEFAULT_I0 = 0.00042;
+// Standaardwaarden: kalibratie van 9 december 2026 met houder v4
+const DEFAULT_KAPPA = 2.7877;
+const DEFAULT_I0 = 0.00038;
 
 function parseNumInput(val, fallback) {
     if (val === undefined || val === null || val === '') return fallback;
@@ -44,7 +47,7 @@ function parseNumInput(val, fallback) {
 }
 
 let savedKappaStorage = parseNumInput(localStorage.getItem('cal_kappa'), DEFAULT_KAPPA);
-// Als de oude fabrieksstandaard (1.471) nog per ongeluk in storage stond naast I0=0.00042, herstel direct naar 1.8525
+// Als de oude fabrieksstandaard (1.471) nog per ongeluk in storage stond, herstel naar de standaardwaarde
 if (Math.abs(savedKappaStorage - 1.471) < 0.001) {
     savedKappaStorage = DEFAULT_KAPPA;
     localStorage.setItem('cal_kappa', DEFAULT_KAPPA);
@@ -61,15 +64,15 @@ function markCalibrationAmpCorrected() {
     localStorage.setItem('cal_amp_corrected', '1');
 }
 
-// Opgeslagen instellingen Staaf 1 (standaard: 159.1g, 500mm, 159.5mm offset)
-let savedRod1Mass = parseNumInput(localStorage.getItem('cal_rod1_mass'), 159.1);
+// Opgeslagen instellingen Staaf 1 (standaard: 159g, 500mm, 267.5mm offset)
+let savedRod1Mass = parseNumInput(localStorage.getItem('cal_rod1_mass'), 159.0);
 let savedRod1LengthMm = parseNumInput(localStorage.getItem('cal_rod1_length_mm'), 500.0);
-let savedRod1OffsetMm = parseNumInput(localStorage.getItem('cal_rod1_offset_mm'), 159.5);
+let savedRod1OffsetMm = parseNumInput(localStorage.getItem('cal_rod1_offset_mm'), 267.5);
 
-// Opgeslagen instellingen Staaf 2 (standaard: 158.97g, 404mm, 111.5mm offset)
-let savedRod2Mass = parseNumInput(localStorage.getItem('cal_rod2_mass'), 158.97);
-let savedRod2LengthMm = parseNumInput(localStorage.getItem('cal_rod2_length_mm'), 404.0);
-let savedRod2OffsetMm = parseNumInput(localStorage.getItem('cal_rod2_offset_mm'), 111.5);
+// Opgeslagen instellingen Staaf 2 (standaard: 448.7g, 500mm, 267.5mm offset)
+let savedRod2Mass = parseNumInput(localStorage.getItem('cal_rod2_mass'), 448.7);
+let savedRod2LengthMm = parseNumInput(localStorage.getItem('cal_rod2_length_mm'), 500.0);
+let savedRod2OffsetMm = parseNumInput(localStorage.getItem('cal_rod2_offset_mm'), 267.5);
 
 // Kalibratie meetreeksen (T1 voor Staaf 1, T2 voor Staaf 2)
 let calReadingsT1 = [];
@@ -117,12 +120,16 @@ const translations = {
         calStep1: "STAAF 1 (ALUMINIUM STAAF)",
         calStep2: "STAAF 2 (TWEEDE / RVS STAAF)",
         rodLengthLabel: "Lengte (mm)",
+        holderLabel: "Rackethouder",
+        holderV4: "Huidige houder (as op 90,5 mm)",
+        holderV5: "Nieuwe houder (as op 100,0 mm)",
+        holderChanged: "Houder gewijzigd. Kalibreer beide staven opnieuw voordat je gaat meten.",
         ampCorrOn: "uitslagcorrectie aan",
         ampCorrOff: "uitslagcorrectie uit (kalibreer opnieuw)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Staven Kalibratie (berekent κ én I₀):",
         rodMass: "<strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.",
-        rodLength: "<strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm en 404 mm).",
+        rodLength: "<strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm).",
         rodOffset: "<strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.",
         calT1Label: "Gemeten Periode Staaf 1 (T₁)",
         calT1Btn: "Meet Staaf 1 (via Telefoon)",
@@ -205,12 +212,16 @@ const translations = {
         calStep1: "ROD 1 (ALUMINUM ROD)",
         calStep2: "ROD 2 (SECOND / STEEL ROD)",
         rodLengthLabel: "Length (mm)",
+        holderLabel: "Racket holder",
+        holderV4: "Current holder (axis at 90.5 mm)",
+        holderV5: "New holder (axis at 100.0 mm)",
+        holderChanged: "Holder changed. Recalibrate both rods before measuring.",
         ampCorrOn: "amplitude correction on",
         ampCorrOff: "amplitude correction off (recalibrate)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Rod Calibration (calculates κ and I₀):",
         rodMass: "<strong>Mass (g):</strong> Exact weight of the rod on a scale.",
-        rodLength: "<strong>Length (mm):</strong> Total length of the rod (e.g., 500 mm and 404 mm).",
+        rodLength: "<strong>Length (mm):</strong> Total length of the rod (e.g., 500 mm).",
         rodOffset: "<strong>Offset d (mm):</strong> Distance from rod center to pivot axis. In the rod hole, which starts 17.5 mm in front of the axis: <code>(Length / 2) + 17.5 mm</code>.",
         calT1Label: "Measured Period Rod 1 (T₁)",
         calT1Btn: "Measure Rod 1 (with Phone)",
@@ -293,12 +304,16 @@ const translations = {
         calStep1: "STAB 1 (ALUMINIUMSTAB)",
         calStep2: "STAB 2 (ZWEITER / EDELSTAHLSTAB)",
         rodLengthLabel: "Länge (mm)",
+        holderLabel: "Schlägerhalter",
+        holderV4: "Aktueller Halter (Achse bei 90,5 mm)",
+        holderV5: "Neuer Halter (Achse bei 100,0 mm)",
+        holderChanged: "Halter geändert. Beide Stäbe vor dem Messen neu kalibrieren.",
         ampCorrOn: "Amplitudenkorrektur an",
         ampCorrOff: "Amplitudenkorrektur aus (neu kalibrieren)",
         rodOffsetLabel: "Offset (mm)",
         rodInfo: "2-Stab-Kalibrierung (berechnet κ und I₀):",
         rodMass: "<strong>Masse (g):</strong> Exaktes Gewicht des Stabs auf der Waage.",
-        rodLength: "<strong>Länge (mm):</strong> Gesamtlänge des Stabs (z.B. 500 mm und 404 mm).",
+        rodLength: "<strong>Länge (mm):</strong> Gesamtlänge des Stabs (z.B. 500 mm).",
         rodOffset: "<strong>Offset d (mm):</strong> Abstand von Stabmitte zur Rotationsachse. Im Stabloch, das 17.5 mm vor der Achse beginnt: <code>(Länge / 2) + 17.5 mm</code>.",
         calT1Label: "Gemessene Periode Stab 1 (T₁)",
         calT1Btn: "Messe Stab 1 (mit Handy)",
@@ -1424,7 +1439,7 @@ function calculateRacketMetrics(period) {
 
     const m_kg = parseNumInput(racketMassInput.value, 305) / 1000.0;
     const bp_m = parseNumInput(racketBalanceInput.value, 32.0) / 100.0;
-    const d_mach_m = MACHINE_AXIS_CM / 100.0;
+    const d_mach_m = machineAxisMm / 1000.0;
     const d_std_m = STANDARD_AXIS_CM / 100.0;
 
     const iTotal = KAPPA * Math.pow(period / (2 * Math.PI), 2);
@@ -1891,23 +1906,23 @@ function startRodCalibrationMeasurement(rodNumber, btnElement) {
 }
 
 function saveRodInputsToStorage() {
-    if (calRod1Mass && calRod1Mass.value) localStorage.setItem('cal_rod1_mass', parseNumInput(calRod1Mass.value, 159.1));
+    if (calRod1Mass && calRod1Mass.value) localStorage.setItem('cal_rod1_mass', parseNumInput(calRod1Mass.value, 159.0));
     if (calRod1Length && calRod1Length.value) localStorage.setItem('cal_rod1_length_mm', parseNumInput(calRod1Length.value, 500));
-    if (calRod1Offset && calRod1Offset.value) localStorage.setItem('cal_rod1_offset_mm', parseNumInput(calRod1Offset.value, 159.5));
+    if (calRod1Offset && calRod1Offset.value) localStorage.setItem('cal_rod1_offset_mm', parseNumInput(calRod1Offset.value, 267.5));
 
-    if (calRod2Mass && calRod2Mass.value) localStorage.setItem('cal_rod2_mass', parseNumInput(calRod2Mass.value, 158.97));
-    if (calRod2Length && calRod2Length.value) localStorage.setItem('cal_rod2_length_mm', parseNumInput(calRod2Length.value, 404));
-    if (calRod2Offset && calRod2Offset.value) localStorage.setItem('cal_rod2_offset_mm', parseNumInput(calRod2Offset.value, 111.5));
+    if (calRod2Mass && calRod2Mass.value) localStorage.setItem('cal_rod2_mass', parseNumInput(calRod2Mass.value, 448.7));
+    if (calRod2Length && calRod2Length.value) localStorage.setItem('cal_rod2_length_mm', parseNumInput(calRod2Length.value, 500));
+    if (calRod2Offset && calRod2Offset.value) localStorage.setItem('cal_rod2_offset_mm', parseNumInput(calRod2Offset.value, 267.5));
 }
 
 function processCalibrationCalculations() {
-    const m1 = parseNumInput(calRod1Mass ? calRod1Mass.value : savedRod1Mass, 159.1);
+    const m1 = parseNumInput(calRod1Mass ? calRod1Mass.value : savedRod1Mass, 159.0);
     const l1 = parseNumInput(calRod1Length ? calRod1Length.value : savedRod1LengthMm, 500.0);
-    const d1 = parseNumInput(calRod1Offset ? calRod1Offset.value : savedRod1OffsetMm, 159.5);
+    const d1 = parseNumInput(calRod1Offset ? calRod1Offset.value : savedRod1OffsetMm, 267.5);
 
-    const m2 = parseNumInput(calRod2Mass ? calRod2Mass.value : savedRod2Mass, 158.97);
-    const l2 = parseNumInput(calRod2Length ? calRod2Length.value : savedRod2LengthMm, 404.0);
-    const d2 = parseNumInput(calRod2Offset ? calRod2Offset.value : savedRod2OffsetMm, 111.5);
+    const m2 = parseNumInput(calRod2Mass ? calRod2Mass.value : savedRod2Mass, 448.7);
+    const l2 = parseNumInput(calRod2Length ? calRod2Length.value : savedRod2LengthMm, 500.0);
+    const d2 = parseNumInput(calRod2Offset ? calRod2Offset.value : savedRod2OffsetMm, 267.5);
 
     const iRod1 = computeSingleRodInertia(m1, l1, d1);
     const iRod2 = computeSingleRodInertia(m2, l2, d2);
@@ -2722,6 +2737,20 @@ document.addEventListener('DOMContentLoaded', () => {
         aiTargetTW.value = r.twist || '';
     });
 
+    // --- Rackethouder (afstand aanslag tot as) ---
+    const holderSelect = document.getElementById('holderSelect');
+    if (holderSelect) {
+        holderSelect.value = String(machineAxisMm);
+        holderSelect.addEventListener('change', () => {
+            machineAxisMm = parseFloat(holderSelect.value);
+            localStorage.setItem('machine_axis_mm', machineAxisMm);
+            // Een andere houder heeft een andere eigen traagheid, dus oude staafmetingen tellen niet meer mee
+            btnResetCalMeasurements.click();
+            if (calStatusHint) calStatusHint.innerText = `⚠️ ${t('holderChanged')}`;
+            alert(t('holderChanged'));
+        });
+    }
+
     // --- 2-Staven Kalibratie Events ---
     if (btnCalibrateT1) {
         btnCalibrateT1.addEventListener('click', () => {
@@ -2746,7 +2775,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (btnAutoOffset2) {
         btnAutoOffset2.addEventListener('click', () => {
-            const len = parseNumInput(calRod2Length.value, 404);
+            const len = parseNumInput(calRod2Length.value, 500);
             calRod2Offset.value = ((len / 2.0) + ROD_SEAT_MM).toFixed(1);
             saveRodInputsToStorage();
             processCalibrationCalculations();
