@@ -2,10 +2,15 @@
 
 // --- Machine Geometrie & Fysica Constanten ---
 // Afstand buttcap-aanslag tot rotatie-as hangt af van de gemonteerde rackethouder (instelbaar in Settings)
-const HOLDER_AXIS_MM = [90.5, 100.0]; // houder v4, houder v5
-let machineAxisMm = parseFloat(localStorage.getItem('machine_axis_mm'));
-if (!HOLDER_AXIS_MM.includes(machineAxisMm)) machineAxisMm = HOLDER_AXIS_MM[0];
-const ROD_SEAT_MM = 17.5;      // Staafgat begint 17.5 mm vóór de rotatie-as (racketzijde, CAD v4)
+// axisMm: buttcap-aanslag tot as. rodSeatMm: begin van de kalibratiestaaf t.o.v. de as (+ = racketzijde).
+const HOLDERS = {
+    v4: { axisMm: 90.5, rodSeatMm: 17.5 },
+    v5: { axisMm: 100.0, rodSeatMm: 17.5 },
+    v6: { axisMm: 100.0, rodSeatMm: -40.0 } // klemhouder: staaf ligt in dezelfde V als het racket
+};
+let holderId = localStorage.getItem('racket_holder');
+if (!Object.hasOwn(HOLDERS, holderId)) holderId = 'v4';
+let machineAxisMm = HOLDERS[holderId].axisMm;
 const STANDARD_AXIS_CM = 10.0; // 100.0 mm industriestandaard
 
 const PREP_DURATION_SEC = 3.0;        // 3 seconden aftellen om racket tegen vaste aanslag te houden
@@ -124,6 +129,7 @@ const translations = {
         holderLabel: "Rackethouder",
         holderV4: "Huidige houder (as op 90,5 mm)",
         holderV5: "Nieuwe houder (as op 100,0 mm)",
+        holderV6: "Klemhouder v6 (as op 100,0 mm)",
         holderChanged: "Houder gewijzigd. Kalibreer beide staven opnieuw voordat je gaat meten.",
         ampCorrOn: "uitslagcorrectie aan",
         ampCorrOff: "uitslagcorrectie uit (kalibreer opnieuw)",
@@ -131,7 +137,7 @@ const translations = {
         rodInfo: "2-Staven Kalibratie (berekent κ én I₀):",
         rodMass: "<strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.",
         rodLength: "<strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>. Bij klemhouder v6: <code>(Lengte / 2) - 40 mm</code>.",
         calT1Label: "Gemeten Periode Staaf 1 (T₁)",
         calT1Btn: "Meet Staaf 1 (via Telefoon)",
         calT2Label: "Gemeten Periode Staaf 2 (T₂)",
@@ -216,6 +222,7 @@ const translations = {
         holderLabel: "Racket holder",
         holderV4: "Current holder (axis at 90.5 mm)",
         holderV5: "New holder (axis at 100.0 mm)",
+        holderV6: "Clamp holder v6 (axis at 100.0 mm)",
         holderChanged: "Holder changed. Recalibrate both rods before measuring.",
         ampCorrOn: "amplitude correction on",
         ampCorrOff: "amplitude correction off (recalibrate)",
@@ -223,7 +230,7 @@ const translations = {
         rodInfo: "2-Rod Calibration (calculates κ and I₀):",
         rodMass: "<strong>Mass (g):</strong> Exact weight of the rod on a scale.",
         rodLength: "<strong>Length (mm):</strong> Total length of the rod (e.g., 500 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Distance from rod center to pivot axis. In the rod hole, which starts 17.5 mm in front of the axis: <code>(Length / 2) + 17.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Distance from rod center to pivot axis. In the rod hole, which starts 17.5 mm in front of the axis: <code>(Length / 2) + 17.5 mm</code>. With clamp holder v6: <code>(Length / 2) - 40 mm</code>.",
         calT1Label: "Measured Period Rod 1 (T₁)",
         calT1Btn: "Measure Rod 1 (with Phone)",
         calT2Label: "Measured Period Rod 2 (T₂)",
@@ -308,6 +315,7 @@ const translations = {
         holderLabel: "Schlägerhalter",
         holderV4: "Aktueller Halter (Achse bei 90,5 mm)",
         holderV5: "Neuer Halter (Achse bei 100,0 mm)",
+        holderV6: "Klemmhalter v6 (Achse bei 100,0 mm)",
         holderChanged: "Halter geändert. Beide Stäbe vor dem Messen neu kalibrieren.",
         ampCorrOn: "Amplitudenkorrektur an",
         ampCorrOff: "Amplitudenkorrektur aus (neu kalibrieren)",
@@ -315,7 +323,7 @@ const translations = {
         rodInfo: "2-Stab-Kalibrierung (berechnet κ und I₀):",
         rodMass: "<strong>Masse (g):</strong> Exaktes Gewicht des Stabs auf der Waage.",
         rodLength: "<strong>Länge (mm):</strong> Gesamtlänge des Stabs (z.B. 500 mm).",
-        rodOffset: "<strong>Offset d (mm):</strong> Abstand von Stabmitte zur Rotationsachse. Im Stabloch, das 17.5 mm vor der Achse beginnt: <code>(Länge / 2) + 17.5 mm</code>.",
+        rodOffset: "<strong>Offset d (mm):</strong> Abstand von Stabmitte zur Rotationsachse. Im Stabloch, das 17.5 mm vor der Achse beginnt: <code>(Länge / 2) + 17.5 mm</code>. Mit Klemmhalter v6: <code>(Länge / 2) - 40 mm</code>.",
         calT1Label: "Gemessene Periode Stab 1 (T₁)",
         calT1Btn: "Messe Stab 1 (mit Handy)",
         calT2Label: "Gemessene Periode Stab 2 (T₂)",
@@ -2741,10 +2749,11 @@ document.addEventListener('DOMContentLoaded', () => {
     // --- Rackethouder (afstand aanslag tot as) ---
     const holderSelect = document.getElementById('holderSelect');
     if (holderSelect) {
-        holderSelect.value = String(machineAxisMm);
+        holderSelect.value = holderId;
         holderSelect.addEventListener('change', () => {
-            machineAxisMm = parseFloat(holderSelect.value);
-            localStorage.setItem('machine_axis_mm', machineAxisMm);
+            holderId = holderSelect.value;
+            machineAxisMm = HOLDERS[holderId].axisMm;
+            localStorage.setItem('racket_holder', holderId);
             // Een andere houder heeft een andere eigen traagheid, dus oude staafmetingen tellen niet meer mee
             btnResetCalMeasurements.click();
             if (calStatusHint) calStatusHint.innerText = `⚠️ ${t('holderChanged')}`;
@@ -2768,7 +2777,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnAutoOffset1) {
         btnAutoOffset1.addEventListener('click', () => {
             const len = parseNumInput(calRod1Length.value, 500);
-            calRod1Offset.value = ((len / 2.0) + ROD_SEAT_MM).toFixed(1);
+            calRod1Offset.value = ((len / 2.0) + HOLDERS[holderId].rodSeatMm).toFixed(1);
             saveRodInputsToStorage();
             processCalibrationCalculations();
         });
@@ -2777,7 +2786,7 @@ document.addEventListener('DOMContentLoaded', () => {
     if (btnAutoOffset2) {
         btnAutoOffset2.addEventListener('click', () => {
             const len = parseNumInput(calRod2Length.value, 500);
-            calRod2Offset.value = ((len / 2.0) + ROD_SEAT_MM).toFixed(1);
+            calRod2Offset.value = ((len / 2.0) + HOLDERS[holderId].rodSeatMm).toFixed(1);
             saveRodInputsToStorage();
             processCalibrationCalculations();
         });

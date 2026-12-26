@@ -164,7 +164,7 @@
                     <ul>
                         <li data-i18n="rodMass"><strong>Massa (g):</strong> Exacte gewicht van de betreffende staaf op een weegschaal.</li>
                         <li data-i18n="rodLength"><strong>Lengte (mm):</strong> Totale lengte van de staaf (bijv. 500 mm).</li>
-                        <li data-i18n="rodOffset"><strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>.</li>
+                        <li data-i18n="rodOffset"><strong>Offset d (mm):</strong> Afstand van het midden van de staaf tot de rotatie-as. In het staafgat, dat 17.5 mm vóór de as begint, is dit: <code>(Lengte / 2) + 17.5 mm</code>. Bij klemhouder v6: <code>(Lengte / 2) - 40 mm</code>.</li>
                     </ul>
                 </div>
 
@@ -172,7 +172,7 @@
                 <div class="calibration-section">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <h2 class="section-title" style="margin: 0;" data-i18n="calStep1">STAAF 1 (ALUMINIUM STAAF)</h2>
-                        <button type="button" id="btnAutoOffset1" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (+17.5mm)</button>
+                        <button type="button" id="btnAutoOffset1" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset</button>
                     </div>
 
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
@@ -208,7 +208,7 @@
                 <div class="calibration-section">
                     <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 6px;">
                         <h2 class="section-title" style="margin: 0;" data-i18n="calStep2">STAAF 2 (TWEEDE / RVS STAAF)</h2>
-                        <button type="button" id="btnAutoOffset2" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset (+17.5mm)</button>
+                        <button type="button" id="btnAutoOffset2" style="background:none; border:1px solid var(--brand-teal); color:var(--brand-teal); border-radius:6px; font-size:10px; padding:2px 6px; cursor:pointer;">Auto Offset</button>
                     </div>
 
                     <div style="display: flex; gap: 8px; margin: 8px 0;">
@@ -293,8 +293,9 @@
                 <div class="settings-group">
                     <p data-i18n="holderLabel">Rackethouder</p>
                     <select id="holderSelect" class="dark-input" style="margin-bottom:8px;">
-                        <option value="90.5" data-i18n="holderV4">Huidige houder (as op 90,5 mm)</option>
-                        <option value="100" data-i18n="holderV5">Nieuwe houder (as op 100,0 mm)</option>
+                        <option value="v4" data-i18n="holderV4">Huidige houder (as op 90,5 mm)</option>
+                        <option value="v5" data-i18n="holderV5">Nieuwe houder (as op 100,0 mm)</option>
+                        <option value="v6" data-i18n="holderV6">Klemhouder v6 (as op 100,0 mm)</option>
                     </select>
                     <p>Standard Ref-Axis: <span class="setting-value">100.0 mm (10 cm)</span></p>
                     <p>Actieve κ / I₀: <span id="settingsActiveCal" class="setting-value">2.7877 / 0.00038</span></p>
